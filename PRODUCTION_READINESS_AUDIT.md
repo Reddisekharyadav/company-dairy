@@ -462,6 +462,125 @@ The packaged executable still reports `NotSigned`. The clean-VM matrix,
 24–72 hour soak, network reconnect, kernel overflow, real editor attribution,
 and SmartScreen reputation remain open.
 
+### Linux release defect and fix — 2026-11-27
+
+Reported symptom: the rolling Linux binary exited with status 1 within seconds on
+Ubuntu 24.04 (glibc 2.39) under Xvfb, before the dashboard started.
+
+Reproduced on Ubuntu 24.04.3 (WSL2, glibc 2.39) with the `04c0162` artifact
+(83,196,886 B, SHA-256 `3ec11c9d…a5c59f`):
+
+- Without a display, `pystray` → `Xlib` raised `DisplayNameError`. `main()`
+  treated a missing tray as fatal and returned 1 before starting the server.
+- The one-file archive bundled `libtcl8.6.so`, `libtk8.6.so`, `termios` and
+  `libtinfo` built against **glibc 2.42** on the `ubuntu-latest` runner, so
+  `_tkinter` could not load on glibc 2.39.
+- The tray icon title used U+2014/U+2026, which the Linux xorg/appindicator
+  backends pass through C string APIs.
+
+Fixes (commit `92411ed`, `bc05ddb`, `ad359a2`):
+
+- `tracker/input_tracker.py`: pynput is optional; missing X backend logs one
+  warning and reports Idle instead of aborting import.
+- `main.py`: missing tray starts the dashboard headless instead of returning 1;
+  Pillow and pystray imports are independent; ASCII tray title; a tray that
+  fails to run keeps the server alive.
+- `backend/app.py`: every background component starts and stops independently,
+  so one host-specific failure cannot take the dashboard down.
+- `ui/status_widget.py`: tkinter is optional.
+- `desktop.yml`: Linux builds on `ubuntu-22.04` (glibc 2.35 baseline).
+- `worksense_onefile.spec`: bundle the pynput X backends and the sqlite-vec
+  native library (`vec0.so`), which previously fell back to FTS5.
+- Release notes now list SHA-256 for all three assets; the landing page shows
+  the full hash and links the release page when the GitHub API is unavailable.
+
+Verification on the rebuilt artifact `ad359a2`:
+
+| Check | Result |
+|---|---|
+| Linux asset | 81,757,729 B, SHA-256 `7fac6ef6…142f6364` |
+| Linux glibc floor | **2.35** (was 2.42) |
+| Headless run, no `DISPLAY` | dashboard HTTP 200 on `127.0.0.1:8765` in 3 s; sqlite-vec loaded; pynput warning only |
+| X11 run (WSLg, consent preset) | status widget launched, tray started, input listeners started, process alive |
+| Windows asset | 60,311,532 B, SHA-256 `f9066484…42913bb0`; exe 60,818,744 B, `3.0.0.0`, `NotSigned` |
+| Windows headless run | dashboard HTTP 200 in 3 s, v3.0 + combined view, sqlite-vec loaded, `rules_version` 3 |
+
+Linux limitations that remain: the tray needs a system-tray host (WSLg has none,
+so pystray logs "Failed to dock icon" without stopping the app); screen capture
+needs a real X display (WSLg returns `XGetImage() failed`); Wayland still hides
+window titles; macOS and Linux stay community builds.
+
+## GUI startup hang and inotify exhaustion — 2026-11-28
+
+The second recorded demo (v2) surfaced two defects that the headless run hid.
+
+### Normal Linux launch hung before the dashboard
+
+Symptom: launching `WorkSense-Linux` from a terminal on the VM stopped at
+`WorkSense starting` in `~/WorkSense/worksense.log` and never opened
+`127.0.0.1:8765`; `WS_HEADLESS=1` worked.
+
+Cause: `main()` called `show_consent_dialog()` **before** starting the web
+server. The dialog is modal; when it could not be seen or dismissed (no window
+manager, dialog behind another window, or a previous deliberate "No" causing it
+to re-open on every launch) the main thread blocked forever. The dashboard
+thread had not been started yet, so there was nothing to connect to.
+
+Fix:
+
+- The dashboard server thread starts first. On Windows the native consent
+  dialog is then shown on a daemon thread; on Linux and macOS the dashboard
+  consent banner is used instead (no second GUI toolkit on the startup path).
+  Startup never depends on any UI.
+- A decision that already exists (`granted` **or** `revoked`) is respected, so
+  the dialog does not re-open on every launch.
+- `WS_SKIP_CONSENT=1` skips the prompt entirely; consent can always be granted
+  or revoked from the dashboard (`POST /api/consent/grant|revoke`).
+- On macOS the prompt is skipped (Tk must own the main thread) and the
+  dashboard banner is the consent path.
+- Granting from the prompt now starts the screen-capture worker immediately.
+
+### File watcher recorded zero events
+
+Symptom: the demo project showed 0 file events and 281 `Inotify watch limit
+reached` warnings. The configured root was the home directory.
+
+Cause: a recursive inotify watch costs one kernel watch per directory.
+Watching `$HOME` exhausted `fs.inotify.max_user_watches`; watchdog then watched
+only the first part of the tree and logged one error per unwatchable directory,
+so events from the project folder were never delivered.
+
+Fix:
+
+- A bare home-directory root is replaced by its conventional project folders
+  (`Documents`, `Desktop`, `Projects`, `Code`, `src`, `repos`, `dev`, `work`,
+  `workspace`) instead of watching all of `$HOME`.
+- Before starting, the watcher estimates the directory count under the
+  configured roots (bounded scan) and compares it with 80% of
+  `fs.inotify.max_user_watches`. If the tree does not fit, it starts a
+  `PollingObserver` and logs one actionable message with the `sysctl` command.
+- If the limit is hit at runtime anyway, the first watchdog warning triggers an
+  automatic restart in polling mode; duplicate warnings are suppressed.
+- `WS_FS_WATCH_MODE=auto|inotify|polling` and `WS_FS_POLL_INTERVAL` control the
+  behaviour; `/api/watcher/status` now reports `mode`, `degraded`,
+  `degraded_reason`, `inotify_limit`, `inotify_estimated_dirs` and
+  `inotify_warnings`.
+
+Verification:
+
+| Check | Result |
+|---|---|
+| New regression tests | 8 passed (`tests/test_startup_regressions.py`) |
+| Server-before-consent ordering | asserted by test |
+| Home root expansion | `Documents`/`Projects` watched, `Downloads` ignored |
+| Small inotify budget | falls back to polling, status `degraded=true` |
+| Forced polling | starts and stops cleanly, `degraded=false` |
+| Warning suppression | 3 identical warnings → 1 log line, counter 3 |
+
+The VM browser in the demo had no internet access (tunnel error on every site),
+so Browser History stayed empty. That is an environment limitation, not a
+product defect; it is now stated in the demo notes.
+
 ## GO/NO-GO
 
 | Scope | Decision |
