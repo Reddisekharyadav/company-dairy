@@ -523,6 +523,55 @@ def _start_daily_report_scheduler():
     scheduler_thread.start()
 
 
+def _schedule_consent_prompt():
+    """Ask for screen-capture consent without ever blocking startup.
+
+    The dashboard is already listening when this runs, so a dialog that is
+    invisible, ignored or unsupported can no longer hide the product.  If the
+    user already decided (granted *or* revoked) we stay silent; consent can be
+    changed from the dashboard's privacy panel at any time.
+    """
+    if os.environ.get("WS_SKIP_CONSENT") == "1":
+        log.info('Consent prompt skipped (WS_SKIP_CONSENT=1); use the dashboard privacy panel.')
+        return
+    try:
+        from ui.status_widget import has_consent_decision, show_consent_dialog
+    except Exception as e:
+        log.warning('Consent dialog unavailable: %s', e)
+        return
+    try:
+        if has_consent_decision():
+            return
+    except Exception as e:
+        log.warning('Could not read consent state: %s', e)
+        return
+
+    if not sys.platform.startswith('win'):
+        # Tk must own the main thread on macOS, and mixing a second GUI
+        # toolkit with the Linux tray backend is avoidable: the dashboard
+        # shows a consent banner instead.
+        log.info('Screen-capture consent undecided; grant it from the dashboard banner.')
+        return
+
+    def _prompt():
+        try:
+            granted = show_consent_dialog()
+            if granted:
+                # The worker already checked the consent file at startup, so
+                # start it now that the user has just said yes.
+                try:
+                    from backend.app import screen_worker
+                    screen_worker.start()
+                    log.info('Screen capture enabled after consent prompt.')
+                except Exception as e:
+                    log.warning('Could not start screen capture after consent: %s', e)
+        except Exception as e:
+            log.warning('Consent dialog error: %s', e)
+
+    threading.Thread(target=_prompt, daemon=True, name='ConsentDialog').start()
+    log.info('Consent prompt opened in the background; dashboard is already available.')
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
@@ -564,14 +613,6 @@ def main(argv=None):
         except Exception:
             pass
 
-    # ── Show consent dialog FIRST (only on first launch) ────────────────────
-    if not headless:
-        try:
-            from ui.status_widget import show_consent_dialog
-            show_consent_dialog()
-        except Exception as e:
-            log.warning('Consent dialog error: %s', e)
-
     server_port = _find_available_port(8765)
     try:
         from ui.status_widget import set_server_port
@@ -580,8 +621,17 @@ def main(argv=None):
         pass
 
     # Start the web server (which initializes DB, activity tracker, git watcher, screen worker)
+    log.info('Starting dashboard server thread (port %s)', server_port)
     web_thread = threading.Thread(target=_start_web_server, args=(server_port,), daemon=True)
     web_thread.start()
+
+    # Ask for screen-capture consent only *after* the dashboard is starting,
+    # and never on the startup path.  The old code opened a modal dialog
+    # before the server started; when the dialog was invisible or could not be
+    # dismissed the process hung at "WorkSense starting" with no dashboard.
+    # The dashboard can grant consent at any time (POST /api/consent/grant).
+    if not headless:
+        _schedule_consent_prompt()
 
     if headless:
         log.info('Headless mode: dashboard on http://127.0.0.1:%s', server_port)

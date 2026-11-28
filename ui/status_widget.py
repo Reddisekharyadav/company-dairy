@@ -63,6 +63,18 @@ def is_screen_consent_granted() -> bool:
     return CONSENT_FILE.exists() and CONSENT_FILE.read_text().strip() == 'granted'
 
 
+def has_consent_decision() -> bool:
+    """True when the user already granted or revoked screen capture.
+
+    Used to avoid re-opening the modal dialog on every launch after a
+    deliberate "No"; consent can still be changed from the dashboard.
+    """
+    try:
+        return CONSENT_FILE.exists() and CONSENT_FILE.read_text().strip() in {'granted', 'revoked'}
+    except Exception:
+        return False
+
+
 def show_consent_dialog() -> bool:
     """
     Show a one-time popup asking the user to allow screen recording.

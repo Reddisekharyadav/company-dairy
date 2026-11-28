@@ -510,6 +510,77 @@ so pystray logs "Failed to dock icon" without stopping the app); screen capture
 needs a real X display (WSLg returns `XGetImage() failed`); Wayland still hides
 window titles; macOS and Linux stay community builds.
 
+## GUI startup hang and inotify exhaustion — 2026-11-28
+
+The second recorded demo (v2) surfaced two defects that the headless run hid.
+
+### Normal Linux launch hung before the dashboard
+
+Symptom: launching `WorkSense-Linux` from a terminal on the VM stopped at
+`WorkSense starting` in `~/WorkSense/worksense.log` and never opened
+`127.0.0.1:8765`; `WS_HEADLESS=1` worked.
+
+Cause: `main()` called `show_consent_dialog()` **before** starting the web
+server. The dialog is modal; when it could not be seen or dismissed (no window
+manager, dialog behind another window, or a previous deliberate "No" causing it
+to re-open on every launch) the main thread blocked forever. The dashboard
+thread had not been started yet, so there was nothing to connect to.
+
+Fix:
+
+- The dashboard server thread starts first. On Windows the native consent
+  dialog is then shown on a daemon thread; on Linux and macOS the dashboard
+  consent banner is used instead (no second GUI toolkit on the startup path).
+  Startup never depends on any UI.
+- A decision that already exists (`granted` **or** `revoked`) is respected, so
+  the dialog does not re-open on every launch.
+- `WS_SKIP_CONSENT=1` skips the prompt entirely; consent can always be granted
+  or revoked from the dashboard (`POST /api/consent/grant|revoke`).
+- On macOS the prompt is skipped (Tk must own the main thread) and the
+  dashboard banner is the consent path.
+- Granting from the prompt now starts the screen-capture worker immediately.
+
+### File watcher recorded zero events
+
+Symptom: the demo project showed 0 file events and 281 `Inotify watch limit
+reached` warnings. The configured root was the home directory.
+
+Cause: a recursive inotify watch costs one kernel watch per directory.
+Watching `$HOME` exhausted `fs.inotify.max_user_watches`; watchdog then watched
+only the first part of the tree and logged one error per unwatchable directory,
+so events from the project folder were never delivered.
+
+Fix:
+
+- A bare home-directory root is replaced by its conventional project folders
+  (`Documents`, `Desktop`, `Projects`, `Code`, `src`, `repos`, `dev`, `work`,
+  `workspace`) instead of watching all of `$HOME`.
+- Before starting, the watcher estimates the directory count under the
+  configured roots (bounded scan) and compares it with 80% of
+  `fs.inotify.max_user_watches`. If the tree does not fit, it starts a
+  `PollingObserver` and logs one actionable message with the `sysctl` command.
+- If the limit is hit at runtime anyway, the first watchdog warning triggers an
+  automatic restart in polling mode; duplicate warnings are suppressed.
+- `WS_FS_WATCH_MODE=auto|inotify|polling` and `WS_FS_POLL_INTERVAL` control the
+  behaviour; `/api/watcher/status` now reports `mode`, `degraded`,
+  `degraded_reason`, `inotify_limit`, `inotify_estimated_dirs` and
+  `inotify_warnings`.
+
+Verification:
+
+| Check | Result |
+|---|---|
+| New regression tests | 8 passed (`tests/test_startup_regressions.py`) |
+| Server-before-consent ordering | asserted by test |
+| Home root expansion | `Documents`/`Projects` watched, `Downloads` ignored |
+| Small inotify budget | falls back to polling, status `degraded=true` |
+| Forced polling | starts and stops cleanly, `degraded=false` |
+| Warning suppression | 3 identical warnings → 1 log line, counter 3 |
+
+The VM browser in the demo had no internet access (tunnel error on every site),
+so Browser History stayed empty. That is an environment limitation, not a
+product defect; it is now stated in the demo notes.
+
 ## GO/NO-GO
 
 | Scope | Decision |

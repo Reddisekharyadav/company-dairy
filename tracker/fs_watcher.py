@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -52,6 +53,150 @@ except Exception:  # pragma: no cover - exercised only when dependency missing
     Observer = None  # type: ignore
     PollingObserver = None  # type: ignore
     WATCHDOG_AVAILABLE = False
+
+
+# ── inotify budget ───────────────────────────────────────────────────────────
+# A recursive inotify watch costs one kernel watch per directory.  A large
+# home folder (or a root that *is* the home folder) exhausts
+# fs.inotify.max_user_watches; watchdog then logs "Inotify watch limit
+# reached" for every directory it cannot watch and silently stops reporting
+# events.  We detect that up front, fall back to polling, and keep a single
+# actionable log line instead of hundreds of warnings.
+
+_INOTIFY_LIMIT_FILE = Path("/proc/sys/fs/inotify/max_user_watches")
+_INOTIFY_EXHAUSTED = threading.Event()
+_INOTIFY_WARNINGS = 0
+_SCAN_CAP = 60000  # never walk more than this many directories to estimate
+_HOME_SUBDIR_CANDIDATES = (
+    "Documents", "Desktop", "Projects", "projects", "Code", "code",
+    "src", "repos", "dev", "work", "workspace", "git",
+)
+
+
+def read_inotify_limit() -> Optional[int]:
+    """Return fs.inotify.max_user_watches, or None when unavailable."""
+    try:
+        return int(_INOTIFY_LIMIT_FILE.read_text(encoding="ascii").strip())
+    except Exception:
+        return None
+
+
+def count_directories(root: str, stop_at: int, ignored_dirs: Optional[Iterable[str]] = None) -> int:
+    """Count directories below *root*, stopping once *stop_at* is reached.
+
+    The walk is bounded so a huge home folder cannot turn startup into a
+    multi-minute scan.  Ignored directories are skipped, matching what the
+    observer itself would watch.
+    """
+    ignored = {str(d).lower() for d in (ignored_dirs or DEFAULT_IGNORED_DIRS)}
+    count = 0
+    stack = [root]
+    while stack and count < stop_at:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    name = entry.name.lower()
+                    if name in ignored:
+                        continue
+                    count += 1
+                    if count >= stop_at:
+                        break
+                    stack.append(entry.path)
+        except OSError:
+            continue
+    return count
+
+
+def expand_home_root(path: str) -> List[str]:
+    """Replace a bare home-directory root with its known project folders.
+
+    Watching ``$HOME`` recursively is almost always a mistake: it spends the
+    entire inotify budget on caches, browsers and package directories.  When
+    the root is exactly the home directory we watch its conventional project
+    folders instead.
+    """
+    try:
+        home = os.path.abspath(os.path.expanduser("~"))
+        candidate = os.path.abspath(os.path.expanduser(path))
+    except Exception:
+        return [path]
+    if os.path.normcase(candidate) != os.path.normcase(home):
+        return [path]
+
+    existing = [
+        os.path.join(home, name)
+        for name in _HOME_SUBDIR_CANDIDATES
+        if os.path.isdir(os.path.join(home, name))
+    ]
+    # Case-insensitive filesystems report both "Projects" and "projects".
+    unique: List[str] = []
+    seen = set()
+    for path_ in existing:
+        key = os.path.normcase(path_)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path_)
+    existing = unique
+    if existing:
+        log.info(
+            "Root %s is the home directory; watching %d project folder(s) instead.",
+            home, len(existing),
+        )
+        return existing
+    log.warning(
+        "Root %s is the home directory and no known project folders exist; "
+        "watching it recursively may exhaust inotify watches.", home,
+    )
+    return [home]
+
+
+class _InotifySpamFilter(logging.Filter):
+    """Keep one inotify-limit warning and flag the runtime fallback.
+
+    watchdog logs one error per directory it fails to watch, which produced
+    281 identical lines in the demo.  The first line is kept (and rewritten
+    by the watcher into an actionable message); the rest are dropped.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen = 0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        global _INOTIFY_WARNINGS
+        try:
+            message = record.getMessage().lower()
+        except Exception:
+            return True
+        if "inotify" in message and ("watch" in message or "limit" in message):
+            self.seen += 1
+            _INOTIFY_WARNINGS = self.seen
+            if self.seen == 1:
+                _INOTIFY_EXHAUSTED.set()
+                return True
+            return False
+        return True
+
+
+_SPAM_FILTER: Optional[_InotifySpamFilter] = None
+
+
+def _install_inotify_spam_filter() -> None:
+    global _SPAM_FILTER
+    if _SPAM_FILTER is not None:
+        return
+    _SPAM_FILTER = _InotifySpamFilter()
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_SPAM_FILTER)
+    # Also attach to the watchdog logger so it works when the root logger is
+    # configured later (frozen builds configure logging in main.py).
+    logging.getLogger("watchdog").addFilter(_SPAM_FILTER)
 
 
 @dataclass
@@ -126,6 +271,14 @@ class FileSystemWatcher:
         self._pending: Dict[str, _PendingEvent] = {}
         self._recent_emits: Dict[str, float] = {}
         self._started_at = 0.0
+        # Observer selection / degradation state.
+        self._watch_mode = "inotify"
+        self._force_polling = False
+        self._poll_interval = 2.0
+        self._inotify_limit: Optional[int] = None
+        self._inotify_estimate: Optional[int] = None
+        self._fallback_started = False
+        self._degraded_reason: Optional[str] = None
 
         # Health/status counters.
         self._events_seen = 0
@@ -153,11 +306,23 @@ class FileSystemWatcher:
         """
         configs: List[RootConfig] = []
         seen = set()
+        expanded: List[Any] = []
         for item in roots or []:
+            if isinstance(item, dict):
+                for path in expand_home_root(str(item.get("path", ""))):
+                    expanded.append({"path": path, "workspace": item.get("workspace")})
+            else:
+                for path in expand_home_root(str(item)):
+                    expanded.append(path)
+
+        for item in expanded:
             cfg = self._coerce_root(item).normalized()
-            if not cfg.path or cfg.path in seen:
+            if not cfg.path:
                 continue
-            seen.add(cfg.path)
+            key = os.path.normcase(cfg.path)
+            if key in seen:
+                continue
+            seen.add(key)
             configs.append(cfg)
 
         # Shortest first, then keep roots that are not inside an already kept
@@ -217,6 +382,72 @@ class FileSystemWatcher:
             return result
 
     # ── lifecycle ────────────────────────────────────────────────────────
+    def _choose_observer(self):
+        """Pick an observer class and its drain timeout.
+
+        Linux inotify has a fixed budget of directory watches.  When the
+        configured roots need more than ~80% of it, start with polling rather
+        than letting watchdog watch part of the tree and silently miss events.
+        ``WS_FS_WATCH_MODE`` (auto|inotify|polling) overrides the choice.
+        """
+        mode = (os.environ.get("WS_FS_WATCH_MODE") or "auto").strip().lower()
+        try:
+            self._poll_interval = max(0.5, float(os.environ.get("WS_FS_POLL_INTERVAL", "2.0")))
+        except ValueError:
+            self._poll_interval = 2.0
+
+        if mode == "polling":
+            self._watch_mode = "polling"
+            log.info("Filesystem watcher: polling every %.1fs (WS_FS_WATCH_MODE=polling).", self._poll_interval)
+            return PollingObserver, self._poll_interval
+
+        if self._force_polling:
+            self._watch_mode = "polling"
+            self._degraded_reason = self._degraded_reason or "polling fallback after an inotify overflow"
+            log.info("Filesystem watcher: polling every %.1fs after inotify overflow.", self._poll_interval)
+            return PollingObserver, self._poll_interval
+
+        if mode == "inotify" or not sys.platform.startswith("linux"):
+            self._watch_mode = "inotify" if sys.platform.startswith("linux") else "native"
+            return Observer, 0.1
+
+        limit = read_inotify_limit()
+        if not limit:
+            self._watch_mode = "inotify"
+            return Observer, 0.1
+
+        budget = max(1, int(limit * 0.8))
+        scan_cap = min(budget + 1, _SCAN_CAP)
+        estimate = 0
+        for cfg in self._roots:
+            if not os.path.isdir(cfg.path):
+                continue
+            remaining = scan_cap - estimate
+            if remaining <= 0:
+                break
+            estimate += count_directories(cfg.path, remaining, self._ignored_dirs)
+        self._inotify_limit = limit
+        self._inotify_estimate = estimate
+
+        if estimate >= budget:
+            self._watch_mode = "polling"
+            self._degraded_reason = (
+                f"{estimate}+ directories exceed the inotify budget ({limit} watches); "
+                f"using polling every {self._poll_interval:.1f}s"
+            )
+            self._record_error(
+                self._degraded_reason + ". Raise it with: "
+                "sudo sysctl -w fs.inotify.max_user_watches=524288"
+            )
+            return PollingObserver, self._poll_interval
+
+        self._watch_mode = "inotify"
+        log.info(
+            "Filesystem watcher: inotify, ~%d/%d watches used by the configured roots.",
+            estimate, limit,
+        )
+        return Observer, 0.1
+
     def start(self) -> bool:
         """Idempotent start.  Returns True when an observer is running."""
         with self._lock:
@@ -229,14 +460,15 @@ class FileSystemWatcher:
                 self._record_error("No development roots configured")
                 return False
 
-            observer_cls = Observer
+            _install_inotify_spam_filter()
+            observer_cls, timeout = self._choose_observer()
             # watchdog 7's Windows emitter batches events until its queue is
             # quiet for ``timeout`` seconds.  The default is 1s; under a
             # continuous build/agent write stream that can delay events
             # indefinitely.  A short drain window keeps latency bounded while
             # still coalescing bursts before they reach our debounce queue.
             try:
-                self._observer = observer_cls(timeout=0.1)
+                self._observer = observer_cls(timeout=timeout)
             except TypeError:  # pragma: no cover - older watchdog fallback
                 self._observer = observer_cls()
             scheduled = 0
@@ -259,6 +491,7 @@ class FileSystemWatcher:
                 return False
 
             self._stop.clear()
+            self._fallback_started = False
             try:
                 self._observer.start()
             except Exception as exc:
@@ -382,7 +615,37 @@ class FileSystemWatcher:
 
     def _flush_loop(self) -> None:
         while not self._stop.wait(0.2):
+            if (
+                _INOTIFY_EXHAUSTED.is_set()
+                and self._watch_mode == "inotify"
+                and not self._fallback_started
+            ):
+                self._fallback_started = True
+                threading.Thread(
+                    target=self._switch_to_polling,
+                    daemon=True,
+                    name="FileSystemWatcherFallback",
+                ).start()
             self._flush_pending(force=False)
+
+    def _switch_to_polling(self) -> None:
+        """Restart with a polling observer after a runtime inotify overflow."""
+        try:
+            log.warning(
+                "inotify watch limit reached at runtime; restarting the watcher "
+                "in polling mode (every %.1fs).", self._poll_interval,
+            )
+            self._record_error(
+                "inotify watch limit reached at runtime; switched to polling. "
+                "Raise it with: sudo sysctl -w fs.inotify.max_user_watches=524288"
+            )
+            self._degraded_reason = "inotify watch limit reached at runtime; switched to polling"
+            self.stop()
+            self._force_polling = True
+            _INOTIFY_EXHAUSTED.clear()
+            self.start()
+        except Exception as exc:  # pragma: no cover - defensive
+            self._record_error(f"Could not switch to polling: {exc}")
 
     def _flush_pending(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -543,6 +806,12 @@ class FileSystemWatcher:
                 "last_error": self._last_error,
                 "recent_errors": list(self._recent_errors),
                 "debounce_seconds": self._debounce,
+                "mode": self._watch_mode,
+                "degraded": bool(self._degraded_reason),
+                "degraded_reason": self._degraded_reason,
+                "inotify_limit": self._inotify_limit,
+                "inotify_estimated_dirs": self._inotify_estimate,
+                "inotify_warnings": _INOTIFY_WARNINGS,
             }
 
 

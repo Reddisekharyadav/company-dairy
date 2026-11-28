@@ -17,9 +17,54 @@ on:
   workflow_dispatch:
 
 jobs:
+  # GitHub Actions storage (caches + artifacts) counts against the account's
+  # monthly allowance.  PyInstaller builds create large pip caches on three
+  # operating systems, so keep only the last week instead of letting them
+  # accumulate for the default 90-day artifact retention.
+  prune-caches:
+    name: Prune old caches and artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Storage housekeeping must never block a release build.
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Delete caches and artifacts older than 7 days
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          echo "Pruning caches last accessed before $cutoff"
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" \
+            --jq ".actions_caches[] | select(.last_accessed_at < \"$cutoff\") | .id" |
+          while read -r id; do
+            if [ -n "$id" ]; then
+              gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" >/dev/null && echo "deleted cache $id" || true
+            fi
+          done
+          echo "Pruning artifacts created before $cutoff"
+          gh api --paginate "repos/$GH_REPO/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.created_at < \"$cutoff\") | .id" |
+          while read -r id; do
+            if [ -n "$id" ]; then
+              gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id" >/dev/null && echo "deleted artifact $id" || true
+            fi
+          done
+
   build:
     name: Build on ${{ matrix.os }}
+    needs: prune-caches
+    if: always()
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    # A newer push supersedes an in-flight build.  The release job is not
+    # cancelled, so the rolling "latest" release is never left half-updated.
+    concurrency:
+      group: build-${{ matrix.os }}-${{ github.ref }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +129,7 @@ jobs:
         with:
           name: ${{ matrix.zip_name }}
           path: dist/${{ matrix.zip_name }}
+          retention-days: 7
 
   # ── Rolling "latest" release — updated on every push to master ──────────────
   release-latest:
