@@ -417,118 +417,73 @@ class BrowserHistoryTracker:
 
         since = self._last_read_time
         now_ts = datetime.now().timestamp()
-        today = datetime.now().strftime('%Y-%m-%d')
         new_count = 0
 
-        # ── Chrome ────────────────────────────────────────────────────────────
         for db_path in _get_chrome_history_paths():
-            entries = _read_chromium_history(db_path, since)
-            for entry in entries:
-                if self._is_duplicate(session, entry['url'], entry['timestamp']):
-                    continue
-                domain = _extract_domain(entry['url'])
-                if not domain:
-                    continue
-                bh = BrowserHistory(
-                    session_id=SESSION_ID,
-                    timestamp=entry['timestamp'],
-                    url=entry['url'][:2048],
-                    title=entry['title'][:1024] if entry['title'] else None,
-                    site_name=_get_site_name(domain),
-                    domain=domain,
-                    visit_count=entry['visit_count'],
-                    duration_sec=0.0,
-                    browser='Chrome',
-                    category=_get_category(domain),
-                    session_date=entry['timestamp'].strftime('%Y-%m-%d'),
-                    workspace=_classify_visit(entry['url'], entry['title']),
-                )
-                session.add(bh)
-                new_count += 1
-
-        # ── Edge ──────────────────────────────────────────────────────────────
+            new_count += self._import_entries(session, _read_chromium_history(db_path, since), 'Chrome')
         for db_path in _get_edge_history_paths():
-            entries = _read_chromium_history(db_path, since)
-            for entry in entries:
-                if self._is_duplicate(session, entry['url'], entry['timestamp']):
-                    continue
-                domain = _extract_domain(entry['url'])
-                if not domain:
-                    continue
-                bh = BrowserHistory(
-                    session_id=SESSION_ID,
-                    timestamp=entry['timestamp'],
-                    url=entry['url'][:2048],
-                    title=entry['title'][:1024] if entry['title'] else None,
-                    site_name=_get_site_name(domain),
-                    domain=domain,
-                    visit_count=entry['visit_count'],
-                    duration_sec=0.0,
-                    browser='Edge',
-                    category=_get_category(domain),
-                    session_date=entry['timestamp'].strftime('%Y-%m-%d'),
-                    workspace=_classify_visit(entry['url'], entry['title']),
-                )
-                session.add(bh)
-                new_count += 1
-
-        # ── Brave ─────────────────────────────────────────────────────────────
+            new_count += self._import_entries(session, _read_chromium_history(db_path, since), 'Edge')
         for db_path in _get_brave_history_paths():
-            entries = _read_chromium_history(db_path, since)
-            for entry in entries:
-                if self._is_duplicate(session, entry['url'], entry['timestamp']):
-                    continue
-                domain = _extract_domain(entry['url'])
-                if not domain:
-                    continue
-                bh = BrowserHistory(
-                    session_id=SESSION_ID,
-                    timestamp=entry['timestamp'],
-                    url=entry['url'][:2048],
-                    title=entry['title'][:1024] if entry['title'] else None,
-                    site_name=_get_site_name(domain),
-                    domain=domain,
-                    visit_count=entry['visit_count'],
-                    duration_sec=0.0,
-                    browser='Brave',
-                    category=_get_category(domain),
-                    session_date=entry['timestamp'].strftime('%Y-%m-%d'),
-                    workspace=_classify_visit(entry['url'], entry['title']),
-                )
-                session.add(bh)
-                new_count += 1
-
-        # ── Firefox ───────────────────────────────────────────────────────────
+            new_count += self._import_entries(session, _read_chromium_history(db_path, since), 'Brave')
         for db_path in _get_firefox_history_paths():
-            entries = _read_firefox_history(db_path, since)
-            for entry in entries:
-                if self._is_duplicate(session, entry['url'], entry['timestamp']):
-                    continue
-                domain = _extract_domain(entry['url'])
-                if not domain:
-                    continue
-                bh = BrowserHistory(
-                    session_id=SESSION_ID,
-                    timestamp=entry['timestamp'],
-                    url=entry['url'][:2048],
-                    title=entry['title'][:1024] if entry['title'] else None,
-                    site_name=_get_site_name(domain),
-                    domain=domain,
-                    visit_count=entry['visit_count'],
-                    duration_sec=0.0,
-                    browser='Firefox',
-                    category=_get_category(domain),
-                    session_date=entry['timestamp'].strftime('%Y-%m-%d'),
-                    workspace=_classify_visit(entry['url'], entry['title']),
-                )
-                session.add(bh)
-                new_count += 1
+            new_count += self._import_entries(session, _read_firefox_history(db_path, since), 'Firefox')
 
         if new_count > 0:
             session.commit()
             log.info('Imported %d new browser history entries.', new_count)
 
         self._last_read_time = now_ts
+
+    def _import_entries(self, session, entries: list[dict], browser_name: str) -> int:
+        from database.models import BrowserHistory, SearchQuery
+        from tracker.search_extractor import extract_search_from_url
+
+        imported = 0
+        for entry in entries:
+            if self._is_duplicate(session, entry['url'], entry['timestamp']):
+                continue
+            domain = _extract_domain(entry['url'])
+            if not domain:
+                continue
+            title = entry['title'][:1024] if entry['title'] else None
+            workspace = _classify_visit(entry['url'], entry['title'])
+            bh = BrowserHistory(
+                session_id=SESSION_ID,
+                timestamp=entry['timestamp'],
+                url=entry['url'][:2048],
+                title=title,
+                site_name=_get_site_name(domain),
+                domain=domain,
+                visit_count=entry['visit_count'],
+                duration_sec=0.0,
+                browser=browser_name,
+                category=_get_category(domain),
+                session_date=entry['timestamp'].strftime('%Y-%m-%d'),
+                workspace=workspace,
+            )
+            session.add(bh)
+            imported += 1
+
+            search_match = extract_search_from_url(entry['url'], entry['title'] or '')
+            if search_match:
+                query, source = search_match
+                exists = (
+                    session.query(SearchQuery.id)
+                    .filter(SearchQuery.query == query[:512], SearchQuery.timestamp == entry['timestamp'])
+                    .first()
+                )
+                if not exists:
+                    session.add(
+                        SearchQuery(
+                            timestamp=entry['timestamp'],
+                            query=query[:512],
+                            source=source,
+                            window_title=title or entry['url'][:512],
+                            session_date=entry['timestamp'].strftime('%Y-%m-%d'),
+                            workspace=workspace,
+                        )
+                    )
+        return imported
 
     def _is_duplicate(self, session, url: str, timestamp: datetime) -> bool:
         """Check if this exact URL+timestamp combination already exists."""

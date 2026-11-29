@@ -1,5 +1,6 @@
 """Optional OCR module that captures active window every 60s and extracts text."""
-from PIL import ImageGrab
+from pathlib import Path
+from PIL import Image, ImageGrab
 import pytesseract
 import time
 from threading import Thread, Event
@@ -10,6 +11,18 @@ from datetime import datetime
 import logging
 
 log = logging.getLogger('ocr')
+
+
+def extract_text(image_or_path) -> str:
+    """Extract text from a PIL Image or image file path using Tesseract OCR."""
+    try:
+        if isinstance(image_or_path, (str, Path)):
+            with Image.open(image_or_path) as img:
+                return (pytesseract.image_to_string(img) or '').strip()
+        return (pytesseract.image_to_string(image_or_path) or '').strip()
+    except Exception as exc:
+        log.debug('Tesseract OCR unavailable or failed: %s', exc)
+        return ''
 
 
 class OCRWorker:

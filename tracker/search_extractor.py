@@ -10,6 +10,7 @@ import logging
 import threading
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 log = logging.getLogger('search_extractor')
 
@@ -65,6 +66,42 @@ def extract_search_query(window_title: str) -> Optional[Tuple[str, str]]:
                 if len(query) >= MIN_QUERY_LEN:
                     return (query, source)
     return None
+
+
+_URL_SEARCH_RULES = [
+    ('google.', ('/search',), ('q',), 'Google'),
+    ('bing.com', ('/search',), ('q',), 'Bing'),
+    ('duckduckgo.com', ('/',), ('q',), 'DuckDuckGo'),
+    ('search.yahoo.com', ('/search',), ('p',), 'Yahoo'),
+    ('github.com', ('/search',), ('q',), 'GitHub'),
+    ('youtube.com', ('/results',), ('search_query',), 'YouTube'),
+    ('stackoverflow.com', ('/search',), ('q',), 'Stack Overflow'),
+    ('pypi.org', ('/search',), ('q',), 'PyPI'),
+    ('npmjs.com', ('/search',), ('q',), 'npm'),
+    ('reddit.com', ('/search',), ('q',), 'Reddit'),
+    ('perplexity.ai', ('/search',), ('q',), 'Perplexity'),
+]
+
+
+def extract_search_from_url(url: str, title: str = '') -> Optional[Tuple[str, str]]:
+    """Extract (query, source) from a search URL, falling back to window title."""
+    if url:
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or '').lower()
+            path = (parsed.path or '/').lower()
+            params = parse_qs(parsed.query)
+            for host_part, paths, keys, source in _URL_SEARCH_RULES:
+                if host_part in host and any(path.startswith(p) for p in paths):
+                    for key in keys:
+                        values = params.get(key)
+                        if values:
+                            query = values[0].strip()
+                            if len(query) >= MIN_QUERY_LEN:
+                                return (query, source)
+        except Exception:
+            pass
+    return extract_search_query(title)
 
 
 class SearchExtractor:

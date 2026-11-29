@@ -14,6 +14,7 @@ import threading
 import time
 import logging
 import os
+import subprocess
 import sys
 import webbrowser
 from datetime import datetime
@@ -282,7 +283,10 @@ class StatusWidget:
         r.title('WorkSense')
         r.overrideredirect(True)
         r.attributes('-topmost', True)
-        r.attributes('-alpha', 0.97)
+        try:
+            r.attributes('-alpha', 0.97)
+        except Exception:
+            pass
         r.configure(bg=self.BG_ACTIVE)
         r.resizable(False, False)
 
@@ -412,7 +416,10 @@ class StatusWidget:
         self._panel_win = pw
         pw.overrideredirect(True)
         pw.attributes('-topmost', True)
-        pw.attributes('-alpha', 0.97)
+        try:
+            pw.attributes('-alpha', 0.97)
+        except Exception:
+            pass
         pw.configure(bg=self.PANEL_BG)
         pw.resizable(False, False)
 
@@ -629,6 +636,10 @@ class StatusWidget:
                     folder = os.path.dirname(path)
                     if hasattr(os, 'startfile'):
                         os.startfile(folder)
+                    elif sys.platform == 'darwin':
+                        subprocess.Popen(['open', folder])
+                    else:
+                        subprocess.Popen(['xdg-open', folder])
                     log.info('Download: opened folder %s', folder)
                 else:
                     log.warning('Download: no valid path in response: %s', data)

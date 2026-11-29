@@ -596,9 +596,14 @@ def main(argv=None):
     # without a desktop session) pystray cannot import its X backend.  Keep
     # the dashboard running instead of exiting with code 1.
     headless = os.environ.get("WS_HEADLESS") == "1"
-    if Icon is None or Menu is None or MenuItem is None:
+    has_display = (
+        sys.platform == 'win32'
+        or sys.platform == 'darwin'
+        or bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+    )
+    if (Icon is None or Menu is None or MenuItem is None) and not has_display:
         log.warning(
-            'Tray icon unavailable; starting the web dashboard only. '
+            'Tray icon unavailable and no display detected; starting the web dashboard only. '
             'Workspace CLI commands remain available.'
         )
         headless = True
@@ -649,6 +654,7 @@ def main(argv=None):
     # ── Launch floating status widget ──────────────────────────────────────
     # Wait a moment for backend to initialize tracker + screen_worker
     time.sleep(1.0)
+    icon = None
     try:
         from ui.status_widget import launch_widget
         from backend.app import tracker as _tracker, screen_worker as _sw
@@ -664,10 +670,11 @@ def main(argv=None):
                 _sw.stop()
             except Exception:
                 pass
-            try:
-                icon.stop()
-            except Exception:
-                pass
+            if icon is not None:
+                try:
+                    icon.stop()
+                except Exception:
+                    pass
 
         launch_widget(tracker=_tracker, screen_worker=_sw,
                       on_exit_callback=_widget_exit_callback)
@@ -675,38 +682,44 @@ def main(argv=None):
     except Exception as e:
         log.warning('Could not launch status widget: %s', e)
 
-    # Build tray menu
-    menu = Menu(
-        MenuItem('🌐 Open Dashboard',       open_dashboard),
-        Menu.SEPARATOR,
-        MenuItem('📊 Report: Today',         generate_report_today),
-        MenuItem('📅 Report: This Week',     generate_report_week),
-        MenuItem('📂 Open Last Report',      open_last_report),
-        Menu.SEPARATOR,
-        MenuItem('📧 Send Report by Email',  send_report_email_today),
-        MenuItem('⚙️  Email Setup Guide',    open_email_config),
-        Menu.SEPARATOR,
-        MenuItem('⏸️  Pause Tracking',       pause_tracking),
-        MenuItem('▶️  Resume Tracking',      resume_tracking),
-        Menu.SEPARATOR,
-        MenuItem('📋 Open Log File',         open_log),
-        Menu.SEPARATOR,
-        MenuItem('❌ Exit',                  on_exit),
-    )
+    if Icon is not None and Menu is not None and MenuItem is not None:
+        # Build tray menu
+        menu = Menu(
+            MenuItem('🌐 Open Dashboard',       open_dashboard),
+            Menu.SEPARATOR,
+            MenuItem('📊 Report: Today',         generate_report_today),
+            MenuItem('📅 Report: This Week',     generate_report_week),
+            MenuItem('📂 Open Last Report',      open_last_report),
+            Menu.SEPARATOR,
+            MenuItem('📧 Send Report by Email',  send_report_email_today),
+            MenuItem('⚙️  Email Setup Guide',    open_email_config),
+            Menu.SEPARATOR,
+            MenuItem('⏸️  Pause Tracking',       pause_tracking),
+            MenuItem('▶️  Resume Tracking',      resume_tracking),
+            Menu.SEPARATOR,
+            MenuItem('📋 Open Log File',         open_log),
+            Menu.SEPARATOR,
+            MenuItem('❌ Exit',                  on_exit),
+        )
 
-    icon = Icon(
-        name='WorkSense',
-        icon=_make_icon_image(),
-        # Keep the title ASCII: the Linux appindicator/xorg backends pass it
-        # through C string APIs and crash on characters such as U+2014.
-        title='WorkSense AI - Tracking',
-        menu=menu,
-    )
-    _tray_icon_ref = icon
+        icon = Icon(
+            name='WorkSense',
+            icon=_make_icon_image(),
+            # Keep the title ASCII: the Linux appindicator/xorg backends pass it
+            # through C string APIs and crash on characters such as U+2014.
+            title='WorkSense AI - Tracking',
+            menu=menu,
+        )
+        _tray_icon_ref = icon
 
-    log.info('Tray icon starting')
+        log.info('Tray icon starting')
     try:
-        icon.run()
+        if icon is not None:
+            icon.run()
+        else:
+            log.info('Tray icon unavailable; keeping floating widget and web dashboard running.')
+            while web_thread.is_alive():
+                time.sleep(1.0)
     except Exception as exc:
         log.warning(
             'Tray icon failed (%s); continuing with the web dashboard only.', exc

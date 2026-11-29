@@ -89,6 +89,16 @@ def compute_dhash(img: Image.Image) -> int:
 def hamming_distance(h1: int, h2: int) -> int:
     return bin(h1 ^ h2).count('1')
 
+def has_graphical_display() -> bool:
+    """Return True when a graphical display is available for screen capture."""
+    if os.name == 'nt':
+        return True
+    import sys
+    if sys.platform == 'darwin':
+        return True
+    return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+
+
 class ScreenCaptureWorker:
     def __init__(self, interval: int = 30):
         self.interval = interval
@@ -100,6 +110,9 @@ class ScreenCaptureWorker:
     def start(self):
         if not is_consent_granted():
             log.info('Screen capture not started — consent not granted.')
+            return
+        if not has_graphical_display():
+            log.warning('Screen capture not started — no graphical display (DISPLAY/WAYLAND_DISPLAY unset).')
             return
         with self._lock:
             if (self._thread is not None and self._thread.is_alive()
