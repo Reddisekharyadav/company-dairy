@@ -89,6 +89,30 @@ def compute_dhash(img: Image.Image) -> int:
 def hamming_distance(h1: int, h2: int) -> int:
     return bin(h1 ^ h2).count('1')
 
+def _extract_ocr_text(image_path, win_ocr_extract=None, tesseract_extract=None) -> str:
+    """OCR text for one captured frame: native Windows OCR first, Tesseract fallback.
+
+    win_ocr_extract imports fine on Linux, but its engine is unavailable
+    there, so it returns empty text. An empty native result must fall
+    through to Tesseract instead of short-circuiting it — previously the
+    `if win_ocr_extract: ... elif tesseract_extract:` chain meant every
+    Linux frame reported 0 OCR characters even with tesseract installed.
+    """
+    ocr_text = ""
+    if win_ocr_extract:
+        try:
+            ocr_data = win_ocr_extract(image_path)
+            ocr_text = (ocr_data or {}).get("text", "") or ""
+        except Exception as e:
+            log.debug("Windows native OCR failed: %s", e)
+    if not ocr_text.strip() and tesseract_extract:
+        try:
+            ocr_text = tesseract_extract(image_path) or ""
+        except Exception as e:
+            log.debug("Tesseract OCR failed: %s", e)
+    return ocr_text
+
+
 def has_graphical_display() -> bool:
     """Return True when a graphical display is available for screen capture."""
     if os.name == 'nt':
@@ -236,15 +260,12 @@ class ScreenCaptureWorker:
                         file_size = os.path.getsize(webp_path)
 
                         # ── OCR (Windows Native → Tesseract fallback) ──
-                        ocr_text = ""
-                        try:
-                            if win_ocr_extract:
-                                ocr_data = win_ocr_extract(webp_path)
-                                ocr_text = ocr_data.get("text", "")
-                            elif tesseract_extract:
-                                ocr_text = tesseract_extract(webp_path) or ""
-                        except Exception as ocr_e:
-                            log.debug("OCR failed: %s", ocr_e)
+                        # _extract_ocr_text falls through to Tesseract when
+                        # native OCR returns nothing: on Linux winocr imports
+                        # but its engine is unavailable, so it returns "".
+                        ocr_text = _extract_ocr_text(
+                            webp_path, win_ocr_extract, tesseract_extract
+                        )
 
                         # ── OmniParser & Florence-2 UI Understanding (optional) ──
                         omniparser_json_str = None
