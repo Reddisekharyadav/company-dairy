@@ -464,22 +464,31 @@ class BrowserHistoryTracker:
             session.add(bh)
             imported += 1
 
-            search_match = extract_search_from_url(entry['url'], entry['title'] or '')
+            # One bad search row must never abort the whole import tick
+            # (a TypeError here previously discarded every history row).
+            try:
+                search_match = extract_search_from_url(entry['url'], entry['title'] or '')
+            except Exception as e:
+                log.warning('Search extraction failed for %s: %s', entry['url'][:120], e)
+                search_match = None
             if search_match:
                 query, source = search_match
-                exists = (
-                    session.query(SearchQuery.id)
-                    .filter(SearchQuery.query == query[:512], SearchQuery.timestamp == entry['timestamp'])
-                    .first()
-                )
+                try:
+                    exists = (
+                        session.query(SearchQuery.id)
+                        .filter(SearchQuery.query == query[:512], SearchQuery.timestamp == entry['timestamp'])
+                        .first()
+                    )
+                except Exception as e:
+                    log.warning('SearchQuery lookup failed for %r: %s', query[:60], e)
+                    exists = True
                 if not exists:
                     session.add(
                         SearchQuery(
                             timestamp=entry['timestamp'],
                             query=query[:512],
                             source=source,
-                            window_title=title or entry['url'][:512],
-                            session_date=entry['timestamp'].strftime('%Y-%m-%d'),
+                            raw_title=title or entry['url'][:512],
                             workspace=workspace,
                         )
                     )
