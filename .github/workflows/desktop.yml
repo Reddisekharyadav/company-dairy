@@ -128,7 +128,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.zip_name }}
-          path: dist/${{ matrix.zip_name }}
+          path: |
+            dist/${{ matrix.zip_name }}
+            dist/${{ matrix.asset_name }}
           retention-days: 7
 
   # ── Rolling "latest" release — updated on every push to master ──────────────
@@ -189,6 +191,7 @@ jobs:
           prerelease: false
           files: |
             dist/*.zip
+            dist/WorkSense-Windows.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -213,6 +216,7 @@ jobs:
           make_latest: true
           files: |
             dist/*.zip
+            dist/WorkSense-Windows.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
