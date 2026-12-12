@@ -93,7 +93,8 @@ def _resolve_output_dir() -> Path:
         if path.exists():
             return path.resolve()
 
-    fallback = (Path.home() / 'Desktop').expanduser()
+    base_home = Path(os.environ.get('USERPROFILE') or os.environ.get('HOME') or Path.home()).expanduser()
+    fallback = base_home if base_home.name.lower() == 'desktop' else (base_home / 'Desktop')
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback.resolve()
 
