@@ -911,7 +911,7 @@
             <h1>Know what you<br><span class="gradient-text">actually worked on</span>.</h1>
             <p class="lede">WorkSense runs quietly in the background, separates company work from development and personal time, and turns your day into reports you can actually use. Everything stays on your machine.</p>
             <div class="hero-buttons">
-                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows">⬇ Download for Windows</a>
+                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows" download>⬇ Download for Windows</a>
                 <a href="#screenshots" class="btn btn-secondary">Explore the dashboard</a>
             </div>
             <div class="trust-row">
@@ -1248,7 +1248,7 @@
                     </div>
                     <p class="dl-desc">Download the rolling <code>.zip</code> built from the latest <code>master</code> commit. The build includes the AI workspace rules and the new combined work view.</p>
                     <div class="dl-actions">
-                        <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows">⬇ Download .zip</a>
+                        <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows" download>⬇ Download Windows</a>
                         <a href="https://github.com/Reddisekharyadav/company-dairy/releases" class="btn btn-ghost" target="_blank" rel="noopener">All releases ↗</a>
                     </div>
                     <div class="dl-meta-grid">
@@ -1294,11 +1294,11 @@
                 </div>
             </div>
             <div class="dl-secondary reveal">
-                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-macOS.zip">
+                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-macOS.zip" class="js-download-macos" download>
                     <span class="ds-icon">🍎</span>
                     <span><strong>macOS build</strong><span>Community build · Apple Silicon & Intel</span></span>
                 </a>
-                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Linux.zip">
+                <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Linux.zip" class="js-download-linux" download>
                     <span class="ds-icon">🐧</span>
                     <span><strong>Linux build</strong><span>Community build · Ubuntu 22.04+ / glibc 2.35+</span></span>
                 </a>
@@ -1393,7 +1393,7 @@
     <div class="cta-band">
         <h2>Stop guessing where the day went.</h2>
         <p>Download WorkSense, pick a workspace, and see your real workday in the local dashboard.</p>
-        <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows">⬇ Download for Windows</a>
+        <a href="https://github.com/Reddisekharyadav/company-dairy/releases/download/latest/WorkSense-Windows.zip" class="btn btn-primary js-download-windows" download>⬇ Download for Windows</a>
     </div>
 
     <!-- ── Footer ────────────────────────────────────── -->
@@ -1437,8 +1437,22 @@
                 if (!resp.ok) return;
                 const release = await resp.json();
                 const assets = release.assets || [];
-                const win = assets.find(a => /windows/i.test(a.name) && a.name.endsWith('.zip'))
+                const win = assets.find(a => /windows.*\.exe$/i.test(a.name))
+                    || assets.find(a => /windows/i.test(a.name) && a.name.endsWith('.zip'))
                     || assets.find(a => a.name.endsWith('.zip'));
+                const mac = assets.find(a => /macos/i.test(a.name) && a.name.endsWith('.zip'));
+                const linux = assets.find(a => /linux/i.test(a.name) && a.name.endsWith('.zip'));
+
+                if (mac?.browser_download_url) {
+                    document.querySelectorAll('.js-download-macos').forEach(link => {
+                        link.href = mac.browser_download_url;
+                    });
+                }
+                if (linux?.browser_download_url) {
+                    document.querySelectorAll('.js-download-linux').forEach(link => {
+                        link.href = linux.browser_download_url;
+                    });
+                }
 
                 const tag = release.tag_name || '';
                 const sha = shortShaFromName(release.name);
