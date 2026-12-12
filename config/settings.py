@@ -23,6 +23,84 @@ import uuid
 CONFIG_FILE = _app_data_dir() / 'config.json'
 SESSION_ID = uuid.uuid4().hex  # Unique ID for this specific run of the application
 
+PROJECT_ROOTS_VERSION = 2
+_PROJECT_MARKERS = (
+    '.git', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod',
+    'pom.xml', 'build.gradle', 'composer.json', 'Gemfile', 'pubspec.yaml',
+    'requirements.txt', 'setup.py', 'deno.json', 'deno.jsonc',
+)
+# Conventional places people keep code.  The old default was only
+# ~/Documents + the process working directory, so projects edited in
+# VS Code / OpenCode / Antigravity from Desktop, OneDrive, source/repos or
+# a Projects folder never produced FileChangeEvent rows in Development.
+_PROJECT_ROOT_CANDIDATES = (
+    'Documents', 'Desktop',
+    'OneDrive/Documents', 'OneDrive/Desktop', 'OneDrive/Projects',
+    'Projects', 'projects', 'Code', 'code', 'Developer', 'Development',
+    'source/repos', 'src', 'repos', 'dev', 'work', 'workspace', 'git',
+    'Sites', 'www', 'htdocs',
+)
+
+
+def _dedupe_roots(roots):
+    cleaned = []
+    seen = set()
+    for root in roots or []:
+        value = str(root or '').strip()
+        if not value:
+            continue
+        try:
+            value = str(Path(value).expanduser())
+        except Exception:
+            pass
+        key = os.path.normcase(os.path.abspath(value))
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(value)
+    return cleaned
+
+
+def _looks_like_project(path: Path) -> bool:
+    try:
+        return path.is_dir() and any((path / marker).exists() for marker in _PROJECT_MARKERS)
+    except OSError:
+        return False
+
+
+def discover_project_roots(home=None, cwd=None, frozen=None):
+    """Return existing conventional development roots for a new install.
+
+    Only folders that already exist are returned.  The current working
+    directory is included when it is itself a project (running from source),
+    but not when a frozen executable was merely launched from Downloads or
+    an install folder.
+    """
+    home_path = Path(home).expanduser() if home else Path.home()
+    cwd_path = Path(cwd).expanduser() if cwd else Path.cwd()
+    is_frozen = _FROZEN if frozen is None else bool(frozen)
+
+    roots = []
+    for relative in _PROJECT_ROOT_CANDIDATES:
+        candidate = home_path / relative
+        try:
+            if candidate.is_dir():
+                roots.append(str(candidate))
+        except OSError:
+            continue
+
+    # Source runs: cwd is normally the checkout.  Frozen runs: only a real
+    # project cwd is useful; a launch folder (Downloads/install dir) is noise.
+    if _looks_like_project(cwd_path):
+        roots.append(str(cwd_path))
+    elif not is_frozen and not roots:
+        roots.append(str(cwd_path))
+
+    roots = _dedupe_roots(roots)
+    if roots:
+        return roots
+    return _dedupe_roots([str(home_path / 'Documents'), str(cwd_path)])
+
 class Settings:
     def __init__(self):
         # Load from JSON if exists
@@ -52,14 +130,30 @@ class Settings:
         self.watcher_tracked_extensions = get_val('watcher_tracked_extensions', 'WS_WATCHER_EXTS', None)
         self.watcher_ignored_dirs = get_val('watcher_ignored_dirs', 'WS_WATCHER_IGNORE', None)
 
-        roots = get_val('project_roots', 'WS_PROJECT_ROOTS', None)
+        env_roots = os.environ.get('WS_PROJECT_ROOTS')
+        roots = env_roots if env_roots else self.config.get('project_roots')
+        self.project_roots_version = int(self.config.get('project_roots_version') or 1)
         if roots:
             if isinstance(roots, str):
-                self.project_roots = [r.strip() for r in roots.split(',') if r.strip()]
+                self.project_roots = _dedupe_roots(
+                    [r.strip() for r in roots.split(',') if r.strip()]
+                )
             else:
-                self.project_roots = [str(r) for r in roots if str(r).strip()]
+                self.project_roots = _dedupe_roots([str(r) for r in roots if str(r).strip()])
+            # One-time migration for existing installs: older builds saved
+            # only Documents + launch cwd, which missed Desktop/OneDrive/
+            # Projects code edited in VS Code, OpenCode and Antigravity.
+            # Merge discovered conventional roots once; after the user edits
+            # roots in Settings, set_project_roots() stamps the new version
+            # and removed roots stay removed.
+            if not env_roots and self.project_roots_version < PROJECT_ROOTS_VERSION:
+                self.project_roots = _dedupe_roots(
+                    self.project_roots + discover_project_roots()
+                )
+                self.project_roots_version = PROJECT_ROOTS_VERSION
         else:
-            self.project_roots = [str(Path.home() / 'Documents'), str(Path.cwd())]
+            self.project_roots = discover_project_roots()
+            self.project_roots_version = PROJECT_ROOTS_VERSION
         # Keep the classifier's development roots aligned with the watcher.
         try:
             from config.workspace_rules import classifier
@@ -97,6 +191,7 @@ class Settings:
             'idle_timeout': self.idle_timeout,
             'export_folder': self.export_folder,
             'project_roots': self.project_roots,
+            'project_roots_version': getattr(self, 'project_roots_version', PROJECT_ROOTS_VERSION),
             'default_workspace': self.default_workspace,
             'retention_days': self.retention_days,
             'max_storage_mb': self.max_storage_mb,
@@ -123,12 +218,9 @@ class Settings:
             pass
 
     def set_project_roots(self, roots):
-        cleaned = []
-        for root in roots or []:
-            root = str(root or '').strip()
-            if root and root not in cleaned:
-                cleaned.append(root)
+        cleaned = _dedupe_roots(roots)
         self.project_roots = cleaned
+        self.project_roots_version = PROJECT_ROOTS_VERSION
         try:
             from config.workspace_rules import classifier
             classifier.update_rules({'development_roots': cleaned})

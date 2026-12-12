@@ -52,6 +52,9 @@ class GitWatcher:
             self._thread.join(timeout=3.0)
         self._running = False
 
+    def set_roots(self, roots) -> None:
+        self.roots = [str(r) for r in (roots or []) if str(r).strip()]
+
     def get_status(self) -> dict:
         return {
             "running": self._running,

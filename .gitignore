@@ -15,6 +15,9 @@ build/
 *.spec~
 *.exe
 
+# Rust launcher
+rust-launcher/target/
+
 # Secrets
 .env
 .env.*

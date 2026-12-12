@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from config.settings import SESSION_ID, settings
 from config.workspace_rules import UNCLASSIFIED, classifier, normalize_workspace, scope_workspaces
 from tracker.file_types import (
+    AI_EDITOR_NAMES,
     DEFAULT_IGNORED_DIRS,
     DEFAULT_IGNORED_PREFIXES,
     DEFAULT_IGNORED_SUFFIXES,
@@ -69,7 +70,8 @@ _INOTIFY_WARNINGS = 0
 _SCAN_CAP = 60000  # never walk more than this many directories to estimate
 _HOME_SUBDIR_CANDIDATES = (
     "Documents", "Desktop", "Projects", "projects", "Code", "code",
-    "src", "repos", "dev", "work", "workspace", "git",
+    "Developer", "Development", "source", "src", "repos", "dev", "work",
+    "workspace", "git", "Sites", "www", "htdocs",
 )
 
 
@@ -216,6 +218,8 @@ class _PendingEvent:
     first_seen: float = field(default_factory=time.monotonic)
     last_seen: float = field(default_factory=time.monotonic)
     size: Optional[int] = None
+    application: Optional[str] = None
+    attribution: Optional[str] = None
 
 
 class _ChangeHandler(FileSystemEventHandler):
@@ -345,9 +349,15 @@ class FileSystemWatcher:
 
         with self._lock:
             self._roots = sorted(kept, key=lambda c: c.path.lower())
-            # Ensure path classification treats these as development roots.
+            # Keep path classification aligned by workspace.  The old code
+            # labelled every watcher root as development, including company
+            # roots, which could pull company files into Development.
             try:
-                classifier.update_rules({"development_roots": [c.path for c in self._roots]})
+                classifier.update_rules({
+                    "development_roots": [c.path for c in self._roots if c.workspace == "development"],
+                    "company_roots": [c.path for c in self._roots if c.workspace == "company"],
+                    "personal_roots": [c.path for c in self._roots if c.workspace == "personal"],
+                })
             except Exception:
                 pass
 
@@ -553,6 +563,10 @@ class FileSystemWatcher:
 
             now = time.monotonic()
             key = os.path.normcase(os.path.abspath(path))
+            # Capture editor evidence at event time, not after debounce.
+            # Coding agents often change files while a chat/session window is
+            # focused; by flush time the user may already have switched apps.
+            application, attribution = self._attribute_application(os.path.abspath(path))
             with self._lock:
                 pending = self._pending.get(key)
                 if pending is None:
@@ -561,8 +575,16 @@ class FileSystemWatcher:
                         event_type=event_type,
                         old_path=os.path.abspath(old_path) if old_path else None,
                         size=self._safe_size(path),
+                        application=application,
+                        attribution=attribution,
                     )
                 else:
+                    if application and (
+                        not pending.application
+                        or attribution == "focused_window"
+                    ):
+                        pending.application = application
+                        pending.attribution = attribution
                     # Coalesce create+modify into create, and modify+delete into delete.
                     if pending.event_type == "created" and event_type == "modified":
                         pending.event_type = "created"
@@ -675,7 +697,12 @@ class FileSystemWatcher:
                     relative_path = None
                 project = self._project_name(pending.file_path, root_cfg.path)
 
-            application, attribution = self._attribute_application(pending.file_path)
+            application = pending.application
+            attribution = pending.attribution
+            if not application:
+                application, attribution = self._attribute_application(
+                    pending.file_path, project=project, project_root=project_root
+                )
             language = get_language(pending.file_path)
             extension = Path(pending.file_path).suffix.lower() or None
             now = datetime.now()
@@ -758,7 +785,12 @@ class FileSystemWatcher:
         try:
             current = Path(file_path).parent
             root_path = Path(root)
-            markers = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle")
+            markers = (
+                ".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod",
+                "pom.xml", "build.gradle", "composer.json", "Gemfile",
+                "pubspec.yaml", "deno.json", "deno.jsonc", "requirements.txt",
+                "setup.py", ".vscode", ".cursor", ".opencode", ".antigravity",
+            )
             for _ in range(8):
                 if any((current / marker).exists() for marker in markers):
                     return current.name
@@ -769,18 +801,50 @@ class FileSystemWatcher:
             pass
         return Path(root).name or root
 
-    def _attribute_application(self, file_path: str) -> tuple[Optional[str], Optional[str]]:
-        """Record an application only with reliable focused-window evidence."""
+    def _attribute_application(
+        self,
+        file_path: str,
+        project: Optional[str] = None,
+        project_root: Optional[str] = None,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Attribute a change to an editor only with focused-window evidence.
+
+        Strongest evidence is the exact file name in the focused editor title
+        (``focused_window``).  AI coding agents such as OpenCode and
+        Antigravity often edit files while a session/chat title is focused,
+        so for known AI editors we also accept the focused editor window when
+        the change is under a configured development root and the title names
+        the project/root, or when the editor is an agent-style editor whose
+        whole purpose is changing the open workspace.  That weaker evidence
+        is labelled ``active_editor_window`` rather than pretending the file
+        itself was focused.
+        """
         if self._active_window_provider is None:
             return None, None
         try:
             proc, title = self._active_window_provider()
-            editor = detect_ide(proc or "")
-            if not editor or not title:
+            editor = detect_ide(proc or "", title or "")
+            if not editor:
                 return None, None
+            title_lower = (title or "").lower()
             basename = os.path.basename(file_path)
-            if basename and basename.lower() in (title or "").lower():
+            if basename and basename.lower() in title_lower:
                 return editor, "focused_window"
+
+            root_cfg = self._root_for(file_path)
+            if not root_cfg or root_cfg.workspace != "development":
+                return None, None
+
+            project_name = project or self._project_name(file_path, root_cfg.path)
+            hints = {
+                str(project_name or "").lower(),
+                Path(project_root or root_cfg.path).name.lower(),
+                Path(file_path).parent.name.lower(),
+            }
+            if any(hint and len(hint) >= 3 and hint in title_lower for hint in hints):
+                return editor, "active_editor_window"
+            if editor in AI_EDITOR_NAMES:
+                return editor, "active_editor_window"
         except Exception:
             return None, None
         return None, None

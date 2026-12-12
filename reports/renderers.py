@@ -196,6 +196,13 @@ def _pdf_script_fonts() -> Dict[str, Optional[str]]:
         (os.path.join(windir, "Fonts", "simsun.ttc"), 0),
         (os.path.join(windir, "Fonts", "arialuni.ttf"), 0),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+        # ReportLab cannot embed CFF/PostScript-outline TTCs such as the
+        # Debian Noto CJK package above; TrueType-outline CJK fonts work.
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+        ("/usr/share/fonts/truetype/arphic/uming.ttc", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSansJP-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", 0),
         ("/System/Library/Fonts/PingFang.ttc", 0),
     ]
     hangul_candidates = [

@@ -236,6 +236,36 @@ meeting_trk   = MeetingTracker(interval=10.0)
 smart_sum     = SmartSummarizer(interval=30.0, summary_interval=300.0)
 
 
+def _sync_development_roots(roots) -> None:
+    """Keep every file/git tracker on the same development roots.
+
+    Previously only the filesystem watcher was updated when roots changed in
+    Settings.  The focused-window file watcher and git watcher kept the old
+    startup roots, so VS Code/OpenCode/Antigravity work in a newly added
+    project could be missing from Development even after adding the folder.
+    """
+    cleaned = [str(root) for root in (roots or []) if str(root).strip()]
+    settings.set_project_roots(cleaned)
+    non_development = [
+        {"path": root["path"], "workspace": root.get("workspace") or "company"}
+        for root in fs_watcher.get_roots()
+        if root.get("workspace") != "development"
+    ]
+    fs_watcher.set_roots(
+        [{"path": root, "workspace": "development"} for root in cleaned]
+        + non_development
+    )
+    file_watcher.set_roots(cleaned)
+    git_watcher.set_roots(cleaned)
+
+
+def _sync_development_roots_from_fs_watcher() -> None:
+    roots = [r["path"] for r in fs_watcher.get_roots() if r.get("workspace") == "development"]
+    settings.set_project_roots(roots)
+    file_watcher.set_roots(roots)
+    git_watcher.set_roots(roots)
+
+
 def _start_component(name: str, starter) -> None:
     """Start one background component without taking the dashboard down.
 
@@ -252,6 +282,8 @@ def _start_component(name: str, starter) -> None:
 @app.on_event("startup")
 def startup():
     init_db()
+    file_watcher.set_roots(settings.project_roots)
+    git_watcher.set_roots(settings.project_roots)
     # The filesystem watcher is idempotent; starting twice is safe.
     if getattr(settings, "watcher_enabled", True):
         _start_component("Filesystem watcher", fs_watcher.start)
@@ -472,6 +504,7 @@ async def api_remove_workspace_override(request: Request):
 def api_watcher_status():
     status = fs_watcher.get_status()
     status["duration_tracker"] = file_watcher.get_status()
+    status["git_tracker"] = git_watcher.get_status()
     return JSONResponse(status)
 
 
@@ -502,8 +535,7 @@ async def api_watcher_add_root(request: Request):
         if not path:
             return JSONResponse({"error": "path is required"}, status_code=400)
         fs_watcher.add_root(path, workspace)
-        roots = [r["path"] for r in fs_watcher.get_roots() if r.get("workspace") == "development"]
-        settings.set_project_roots(roots)
+        _sync_development_roots_from_fs_watcher()
         return JSONResponse({"status": "added", "roots": fs_watcher.get_roots()})
     except Exception as exc:
         return _api_error(exc, 400)
@@ -517,8 +549,7 @@ async def api_watcher_remove_root(request: Request):
         if not path:
             return JSONResponse({"error": "path is required"}, status_code=400)
         fs_watcher.remove_root(path)
-        roots = [r["path"] for r in fs_watcher.get_roots() if r.get("workspace") == "development"]
-        settings.set_project_roots(roots)
+        _sync_development_roots_from_fs_watcher()
         return JSONResponse({"status": "removed", "roots": fs_watcher.get_roots()})
     except Exception as exc:
         return _api_error(exc, 400)
@@ -642,8 +673,7 @@ async def api_save_settings(request: Request):
         if "default_workspace" in data:
             settings.default_workspace = normalize_scope(data["default_workspace"], COMPANY)
         if "project_roots" in data and isinstance(data["project_roots"], list):
-            settings.set_project_roots(data["project_roots"])
-            fs_watcher.set_roots([{"path": root, "workspace": "development"} for root in settings.project_roots])
+            _sync_development_roots(data["project_roots"])
         settings.save()
         return JSONResponse({"status": "saved", **_scope_payload(settings.default_workspace)})
     except Exception as exc:

@@ -44,7 +44,7 @@ WorkSense AI is a **privacy-first, offline desktop activity tracker** that runs 
 | 🗂️ **Four Workspaces** | Company, Development, Personal and Unclassified stay separate in every API, report and export; a Combined view shows Company + Development together |
 | 🤖 **AI-Tool Aware** | Coding IDEs/agents (VS Code, Cursor, OpenCode, Antigravity, Windsurf) count as Development; browser AI assistants (AI Studio, ChatGPT, Gemini, Claude, Copilot, Perplexity) count as Company |
 | 🌐 **Browser History** | Captures history from Chrome, Edge, and Firefox with URLs, titles, visit counts, and top sites |
-| 💻 **Code File Tracking** | Tracks files edited in VS Code, JetBrains IDEs — languages, file paths, and time spent |
+| 💻 **Code File Tracking** | Tracks files changed in VS Code, OpenCode, Antigravity, Cursor, Windsurf and JetBrains IDEs — including editor/agent config files, languages, file paths, and time spent |
 | 📸 **Screen Captures** | Optional periodic screenshots (consent-based, stored locally) for a visual timeline of your day |
 | 📊 **Reports & Excel** | Generates Markdown, PDF, DOCX and multi-sheet Excel reports for any workspace and period |
 | 📧 **Email Reports** | Optionally email reports to your manager/team via your own SMTP credentials |
@@ -56,7 +56,7 @@ WorkSense AI is a **privacy-first, offline desktop activity tracker** that runs 
 
 ## ⬇️ Download
 
-Download the latest standalone executable for your platform — **no Python, no dependencies, no setup required**:
+Download the latest standalone executable for your platform — **no Python, no dependencies, no setup required**. The user-facing executable is a small Rust launcher; the WorkSense backend remains Python and is embedded in the direct executable (the ZIP contains the same launcher plus `backend/WorkSenseBackend` for transparent inspection):
 
 | Platform | Download |
 |----------|----------|
@@ -83,7 +83,7 @@ Download the latest standalone executable for your platform — **no Python, no 
 └──────────────┘                              └─────────────────┘
 ```
 
-1. **Launch** — Double-click `WorkSense-Windows.exe` (or run `./WorkSense-Linux`). It starts tracking immediately.
+1. **Launch** — Double-click `WorkSense-Windows.exe` (or unzip the Linux/macOS bundle and run `./WorkSense`). It starts tracking immediately.
 2. **Floating Widget** — A small pill appears in the top-right corner showing recording status, elapsed time, and the dashboard port (`:8765`). Click `›` to minimize it to a tiny dot.
 3. **Dashboard** — Open `http://127.0.0.1:8765` in any browser to see real-time activity charts, browser history, code file edits, and Public Integration API settings.
 4. **Reports** — At 11:58 PM, WorkSense auto-generates a PDF report. You can also generate reports anytime from the widget or tray icon.
@@ -187,7 +187,7 @@ macOS has strict security and privacy controls.
 ### 🐧 Linux
 1. **glibc baseline:** The release binary is built on Ubuntu 22.04 and needs **glibc 2.35+** (Ubuntu 22.04, Debian 12, Fedora 36 or newer). Older distributions should build from source.
 2. **Wayland vs X11:** WorkSense uses `xdotool` and `xprop` to track the active window. This works on **X11** sessions. On **Wayland** the security model prevents apps from reading other window titles, so only the dashboard, browser history, files, git and reports are usable. For full window tracking, log in to an X11 session.
-3. **Execution:** Mark the downloaded binary as executable (`chmod +x WorkSense-Linux`) and run it.
+3. **Execution:** Unzip the bundle, mark the launcher executable (`chmod +x WorkSense`), and run `./WorkSense`.
 4. **Headless servers / containers / VMs:** The tray icon and floating widget need a desktop session. Without one, WorkSense now starts the local dashboard anyway - open <http://127.0.0.1:8765>. Global keyboard/mouse idle detection is skipped (reported as idle) instead of aborting startup, and screen capture stays off until consent is granted.
 5. **Startup and consent:** The dashboard always starts first. On Windows the screen-capture dialog runs in the background; on Linux/macOS the dashboard shows a consent banner. Neither can block startup, and a previous answer is not asked again. Grant or revoke capture from the dashboard privacy panel, or set `WS_SKIP_CONSENT=1` / `WS_HEADLESS=1`. Logs are written to `~/WorkSense/worksense.log`.
 6. **File tracking on large home folders:** watching `$HOME` recursively can exhaust the kernel's inotify watches. A home-directory root is reduced to its project folders, and the watcher switches to polling automatically when the tree is too large (one warning instead of hundreds). Force it with `WS_FS_WATCH_MODE=polling`.
@@ -216,12 +216,26 @@ pip install -r requirements.txt
 python main.py
 ```
 
-### Build Standalone Executable
+### Build Standalone Executable (Rust launcher + Python backend)
 
 ```bash
+# 1. Build the Python backend
 pip install pyinstaller
 pyinstaller worksense_onefile.spec --noconfirm --clean
-# Output: dist/WorkSense.exe
+mv dist/WorkSense dist/WorkSenseBackend        # WorkSenseBackend.exe on Windows
+
+# 2a. Sidecar ZIP bundle: Rust launcher + backend/WorkSenseBackend
+cargo build --manifest-path rust-launcher/Cargo.toml --release
+python scripts/package_rust_bundle.py \
+  --launcher rust-launcher/target/release/worksense-launcher \
+  --backend dist/WorkSenseBackend \
+  --output-dir dist/bundle \
+  --zip dist/WorkSense-Linux.zip
+
+# 2b. Embedded direct executable: Python backend compiled into the Rust exe
+WORKSENSE_EMBED_BACKEND="$PWD/dist/WorkSenseBackend" \
+  cargo build --manifest-path rust-launcher/Cargo.toml --release
+# Output: rust-launcher/target/release/worksense-launcher
 ```
 
 ---
@@ -270,9 +284,12 @@ companydairy/
 ├── www/
 │   ├── integration-demo.html            # Live Public API demo
 │   └── static/company-dairy-client.js   # Dependency-free SDK
+├── rust-launcher/           # Rust user-facing launcher/bundler
+├── scripts/
+│   └── package_rust_bundle.py # Rust launcher + Python backend ZIP packaging
 ├── .github/workflows/
 │   └── desktop.yml          # CI/CD for multi-platform builds
-├── worksense_onefile.spec   # PyInstaller spec
+├── worksense_onefile.spec   # PyInstaller spec for the Python backend
 └── requirements.txt
 ```
 

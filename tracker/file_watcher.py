@@ -24,11 +24,13 @@ from typing import Optional
 from config.settings import SESSION_ID, settings
 from config.workspace_rules import classifier, normalize_workspace
 from tracker.file_types import (
+    DEFAULT_IGNORED_DIRS,
     EXT_LANG_MAP,
     IDE_PROCESS_MAP,
     TRACKED_EXTENSIONS,
     detect_ide,
     get_language,
+    is_tracked_file,
 )
 
 log = logging.getLogger("file_watcher")
@@ -55,6 +57,7 @@ def _get_project_root(file_path: str) -> Optional[str]:
     markers = (
         ".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod",
         "pom.xml", "build.gradle", "requirements.txt", "setup.py",
+        "composer.json", "Gemfile", "pubspec.yaml", "deno.json", "deno.jsonc",
     )
     for _ in range(10):
         try:
@@ -75,8 +78,8 @@ def _get_project_name(file_path: str) -> Optional[str]:
     return None
 
 
-def _detect_ide(proc_name: str) -> Optional[str]:
-    return detect_ide(proc_name)
+def _detect_ide(proc_name: str, title: str = "") -> Optional[str]:
+    return detect_ide(proc_name, title)
 
 
 class FileEditWatcher:
@@ -173,33 +176,58 @@ class FileEditWatcher:
 
         session = SessionLocal()
         last_flush: dict[str, float] = {}
+        current: Optional[dict] = None
+
+        def flush_current() -> None:
+            if not current:
+                return
+            file_path = current["file_path"]
+            duration = self._file_durations.get(file_path, 0.0)
+            if duration <= 0:
+                return
+            last_flush[file_path] = duration
+            self._record_edit(
+                session,
+                file_path,
+                duration,
+                project=current.get("project"),
+                editor=current.get("editor") or self._file_editors.get(file_path),
+                proc=current.get("proc") or "",
+                title=current.get("title") or "",
+            )
+
         try:
             while not self._stop.is_set():
                 try:
                     proc, title = get_active_window()
-                    if title:
-                        info = self._extract_file_info(proc or "", title)
-                        if info:
-                            file_path, project, editor = info
-                            with self._lock:
-                                self._file_durations[file_path] = (
-                                    self._file_durations.get(file_path, 0.0) + self.interval
-                                )
-                                duration = self._file_durations[file_path]
-                                if editor:
-                                    self._file_editors[file_path] = editor
-                            # Flush every 30 seconds of accumulated focused time.
-                            if duration - last_flush.get(file_path, 0.0) >= 30.0:
-                                last_flush[file_path] = duration
-                                self._record_edit(
-                                    session,
-                                    file_path,
-                                    duration,
-                                    project=project,
-                                    editor=self._file_editors.get(file_path),
-                                    proc=proc or "",
-                                    title=title,
-                                )
+                    info = self._extract_file_info(proc or "", title or "") if title else None
+                    if info:
+                        file_path, project, editor = info
+                        if current and current["file_path"] != file_path:
+                            # Do not wait for the 30s threshold when the user
+                            # switches files/apps; short VS Code/OpenCode/
+                            # Antigravity edits should still appear promptly.
+                            flush_current()
+                        current = {
+                            "file_path": file_path,
+                            "project": project,
+                            "editor": editor,
+                            "proc": proc or "",
+                            "title": title or "",
+                        }
+                        with self._lock:
+                            self._file_durations[file_path] = (
+                                self._file_durations.get(file_path, 0.0) + self.interval
+                            )
+                            duration = self._file_durations[file_path]
+                            if editor:
+                                self._file_editors[file_path] = editor
+                        # Flush every 30 seconds of accumulated focused time.
+                        if duration - last_flush.get(file_path, 0.0) >= 30.0:
+                            flush_current()
+                    elif current:
+                        flush_current()
+                        current = None
                 except Exception as exc:  # pragma: no cover - defensive
                     self._last_error = str(exc)
                     log.debug("FileEditWatcher tick error: %s", exc)
@@ -208,6 +236,10 @@ class FileEditWatcher:
             self._last_error = str(exc)
             log.exception("FileEditWatcher error: %s", exc)
         finally:
+            try:
+                flush_current()
+            except Exception:
+                pass
             session.close()
 
     def _resolve_project_file(
@@ -233,15 +265,55 @@ class FileEditWatcher:
                 pass
             return candidate, None
 
+        candidate_norm = candidate.replace("\\", "/").strip("/")
+        candidate_name = Path(candidate_norm).name
         matches: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        def add_match(path: Path, root_path: Path) -> None:
+            try:
+                resolved = path.resolve()
+                if not resolved.is_file() or not resolved.is_relative_to(root_path):
+                    return
+            except (OSError, ValueError):
+                return
+            key = os.path.normcase(str(resolved))
+            if key in seen:
+                return
+            seen.add(key)
+            project = _get_project_name(str(resolved)) or root_path.name
+            matches.append((str(resolved), project))
+
         for root in self.roots:
             try:
                 root_path = Path(root).resolve()
-                possible = (root_path / candidate).resolve()
-                if possible.is_file() and possible.is_relative_to(root_path):
-                    matches.append((str(possible), root_path.name))
             except (OSError, ValueError):
                 continue
+            if not root_path.is_dir():
+                continue
+            # Fast path: root/app.py or root/src/app.py exactly as titled.
+            add_match(root_path / candidate_norm, root_path)
+            # Editor titles usually show only the basename, while real files
+            # live nested (src/components/Button.tsx).  Search below the
+            # root with ignored/generated trees pruned and a hard cap so a
+            # huge root cannot stall the 5s polling loop.
+            scanned_dirs = 0
+            for dirpath, dirnames, filenames in os.walk(root_path):
+                scanned_dirs += 1
+                if scanned_dirs > 4000 or len(matches) >= 25:
+                    break
+                dirnames[:] = [
+                    name for name in dirnames
+                    if name.lower() not in DEFAULT_IGNORED_DIRS
+                ]
+                if candidate_name not in filenames:
+                    continue
+                possible = Path(dirpath) / candidate_name
+                if "/" in candidate_norm:
+                    rel = possible.relative_to(root_path).as_posix()
+                    if not (rel == candidate_norm or rel.endswith("/" + candidate_norm)):
+                        continue
+                add_match(possible, root_path)
 
         if not matches:
             return candidate, None
@@ -251,10 +323,12 @@ class FileEditWatcher:
             preferred = [
                 match for match in matches
                 if match[1].lower() == hint
-                or Path(match[0]).parent.name.lower() == hint
+                or hint in {part.lower() for part in Path(match[0]).parts}
             ]
             if len(preferred) == 1:
                 return preferred[0]
+            if preferred:
+                matches = preferred
 
         if len(matches) == 1:
             return matches[0]
@@ -280,45 +354,64 @@ class FileEditWatcher:
         """Extract ``(file_path, project, ide)`` from an IDE window title."""
         if not title:
             return None
-        title_lower = title.lower()
 
-        editor = _detect_ide(proc)
-        if not editor:
-            for key, name in IDE_PROCESS_MAP.items():
-                if len(key) >= 5 and key in title_lower:
-                    editor = name
-                    break
+        editor = _detect_ide(proc, title)
         if not editor:
             return None
 
-        normalised = title.replace("\u2014", " - ").replace("\u2013", " - ")
+        # Editors differ in title order and separators:
+        #   VS Code / Cursor:  app.py - project - Editor
+        #   Antigravity:       Antigravity IDE - app.py
+        #   OpenCode:          session · OpenCode / app.py · project · OpenCode
+        normalised = (
+            title.replace("\u2014", " - ")
+            .replace("\u2013", " - ")
+            .replace("\u00b7", " - ")
+            .replace(" | ", " - ")
+        )
         parts = [part.strip() for part in normalised.split(" - ") if part.strip()]
         if not parts:
             return None
 
-        # Editors differ in title order:
-        #   VS Code / Cursor:  app.py - project - Editor
-        #   Antigravity:       Antigravity IDE - app.py
-        # Pick the first part with a tracked file extension rather than always
-        # assuming parts[0] is the file.
+        def clean(part: str) -> str:
+            return (
+                part.strip()
+                .lstrip("\u25cf\u2022* ")
+                .strip()
+                .strip("*")
+                .strip("`'\"")
+                .strip()
+            )
+
         candidate = None
         for part in parts:
-            cleaned = part.lstrip("\u25cf ").strip().strip("*").strip()
-            if cleaned and Path(cleaned).suffix.lower() in TRACKED_EXTENSIONS:
+            cleaned = clean(part)
+            if cleaned and is_tracked_file(cleaned):
                 candidate = cleaned
                 break
+        if not candidate:
+            # Some agent titles embed the path inside a longer session name.
+            for token in normalised.replace("\\", "/").split():
+                cleaned = clean(token).rstrip(".,:;)")
+                if "/" in cleaned and is_tracked_file(cleaned):
+                    candidate = cleaned
+                    break
         if not candidate:
             return None
 
         ide_names = {name.lower() for name in IDE_PROCESS_MAP.values()}
         ide_names.update(key.lower() for key in IDE_PROCESS_MAP)
+        ide_names.update({"visual studio code", "vs code", "open code"})
         project: Optional[str] = None
         for part in parts:
-            if part == candidate:
+            cleaned = clean(part)
+            if cleaned == candidate:
                 continue
-            if part.lower() in ide_names:
+            if cleaned.lower() in ide_names:
                 continue
-            project = part
+            if is_tracked_file(cleaned):
+                continue
+            project = cleaned
             break
 
         file_path, resolved_project = self._resolve_project_file(candidate, project)

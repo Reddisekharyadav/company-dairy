@@ -1,0 +1,18 @@
+[package]
+name = "worksense-launcher"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Rust launcher/bundler for the WorkSense AI Python backend"
+license = "MIT"
+
+[[bin]]
+name = "worksense-launcher"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
