@@ -78,6 +78,18 @@ class Settings:
         # ── AI Integration ────────────────────────────────────────────────────
         self.ai_api_key = get_val('ai_api_key', 'WS_AI_API_KEY', '')
 
+        # ── Public Integration API ────────────────────────────────────────────
+        # Comma-separated browser origins that may call /api/v1/public.
+        # "*" is allowed for local development; credentials are then disabled.
+        raw_origins = get_val('allowed_origins', 'ALLOWED_ORIGINS', '')
+        if isinstance(raw_origins, (list, tuple)):
+            self.allowed_origins = [str(o).strip() for o in raw_origins if str(o).strip()]
+        else:
+            self.allowed_origins = [o.strip() for o in str(raw_origins or '').split(',') if o.strip()]
+        # Empty means the public API is open (no key).  A generated key is
+        # required for LAN/tunnel exposure.
+        self.public_api_key = str(get_val('public_api_key', 'WS_PUBLIC_API_KEY', '') or '')
+
     def save(self):
         self.config.update({
             'interval': self.interval,
@@ -99,7 +111,9 @@ class Settings:
             'email_port': self.email_port,
             'email_user': self.email_user,
             'email_pass': self.email_pass,
-            'ai_api_key': self.ai_api_key
+            'ai_api_key': self.ai_api_key,
+            'allowed_origins': self.allowed_origins,
+            'public_api_key': self.public_api_key,
         })
         with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
             json.dump(self.config, f, indent=4)
@@ -120,6 +134,44 @@ class Settings:
             classifier.update_rules({'development_roots': cleaned})
         except Exception:
             pass
+        self.save()
+
+    def set_allowed_origins(self, origins):
+        """Replace the public-API origin allowlist.
+
+        Accepts a list or a comma-separated string.  Entries are normalised
+        without a trailing slash so they compare predictably with the Origin
+        header.  ``*`` is kept as a single wildcard entry.
+        """
+        if isinstance(origins, str):
+            origins = origins.split(',')
+        cleaned = []
+        for origin in origins or []:
+            value = str(origin or '').strip().rstrip('/')
+            if not value:
+                continue
+            if value == '*':
+                return self._store_origins(['*'])
+            if '://' not in value:
+                value = 'https://' + value
+            if value not in cleaned:
+                cleaned.append(value)
+        return self._store_origins(cleaned)
+
+    def _store_origins(self, origins):
+        self.allowed_origins = origins
+        self.save()
+        return origins
+
+    def generate_public_api_key(self, length: int = 32) -> str:
+        """Create and persist a new public API key (URL-safe hex)."""
+        length = max(16, min(int(length), 64))
+        self.public_api_key = (uuid.uuid4().hex + uuid.uuid4().hex)[:length]
+        self.save()
+        return self.public_api_key
+
+    def clear_public_api_key(self) -> None:
+        self.public_api_key = ''
         self.save()
 
 settings = Settings()

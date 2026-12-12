@@ -45,6 +45,13 @@ from config.workspace_rules import (
     scope_workspaces,
 )
 from services.activity_service import ActivityService, resolve_date_range
+from backend.public_api import (
+    PUBLIC_PREFIX,
+    PublicApiCorsMiddleware,
+    configured_origins,
+    is_origin_allowed,
+    router as public_api_router,
+)
 
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -133,19 +140,30 @@ async def local_access_guard(request: Request, call_next):
     if request.headers.get("host") and hostname not in _LOCAL_HOSTNAMES:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
+    public_request = request.url.path.startswith(PUBLIC_PREFIX)
     origin = request.headers.get("origin")
-    if origin and not _is_local_origin(origin):
+    referer = request.headers.get("referer")
+    cross_site_allowed = public_request and (
+        (origin and is_origin_allowed(origin)) or (referer and is_origin_allowed(referer))
+    )
+
+    if origin and not _is_local_origin(origin) and not cross_site_allowed:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
-    referer = request.headers.get("referer")
-    if not origin and referer and not _is_local_origin(referer):
+    if not origin and referer and not _is_local_origin(referer) and not cross_site_allowed:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
     fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
-    if fetch_site and fetch_site not in {"same-origin", "none"}:
+    if fetch_site and fetch_site not in {"same-origin", "none"} and not cross_site_allowed:
         return JSONResponse({"error": "Forbidden"}, status_code=403)
 
     return await call_next(request)
+
+
+# The public API has its own configurable allowlist and must answer CORS
+# preflight requests before the loopback guard runs.  It is added after the
+# guard so Starlette places it outermost.
+app.add_middleware(PublicApiCorsMiddleware)
 
 
 def _api_error(exc: Exception, status_code: int = 500, **extra):
@@ -198,6 +216,10 @@ if not os.path.exists(static_dir) and hasattr(sys, '_MEIPASS'):
     static_dir = os.path.join(sys._MEIPASS, "backend", "static")
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# Public, read-only integration surface.  Kept separate from the dashboard API
+# so its CORS/auth rules can differ.
+app.include_router(public_api_router)
 
 tracker       = ActivityTracker(interval=5.0)
 git_watcher   = GitWatcher(interval=10)
@@ -292,6 +314,23 @@ def index():
             ),
             status_code=500,
         )
+
+
+@app.get("/integration-demo", response_class=HTMLResponse, include_in_schema=False)
+def integration_demo():
+    """Serve the bundled Public API demo page from the static directory.
+
+    The page references ``static/company-dairy-client.js``; serving it at the
+    site root keeps that relative path correct both here and on GitHub Pages.
+    """
+    demo = Path(static_dir) / "integration-demo.html"
+    if demo.is_file():
+        return FileResponse(str(demo), media_type="text/html")
+    return HTMLResponse(
+        "<h1>Demo not bundled</h1><p>Open www/integration-demo.html from the source tree.</p>",
+        status_code=404,
+    )
+
 
 @app.get("/api/live_status")
 def get_live_status():
@@ -574,6 +613,7 @@ def api_get_settings():
         "screen_capture": is_consent_granted(),
         "workspaces": list(WORKSPACES),
         "scopes": list(VALID_SCOPES),
+        "public_api": _public_config_payload(),
     })
 
 
@@ -608,6 +648,61 @@ async def api_save_settings(request: Request):
         return JSONResponse({"status": "saved", **_scope_payload(settings.default_workspace)})
     except Exception as exc:
         return _api_error(exc, 400)
+
+
+# ─── Public Integration API configuration (local dashboard only) ─────────────
+
+def _public_config_payload() -> dict:
+    key = str(getattr(settings, "public_api_key", "") or "")
+    return {
+        "allowed_origins": list(getattr(settings, "allowed_origins", []) or []),
+        "effective_origins": configured_origins(),
+        "api_key_set": bool(key),
+        "api_key_preview": f"…{key[-4:]}" if key else "",
+        "base_url": PUBLIC_PREFIX,
+        "docs_url": f"{PUBLIC_PREFIX}/docs",
+        "openapi_url": f"{PUBLIC_PREFIX}/openapi.json",
+    }
+
+
+@app.get("/api/public/config")
+def api_public_config():
+    """Return the current public-API allowlist and key state."""
+    return JSONResponse(_public_config_payload())
+
+
+@app.post("/api/public/config")
+async def api_public_config_save(request: Request):
+    """Update the public-API origin allowlist."""
+    try:
+        data = await request.json()
+        if "allowed_origins" in data:
+            settings.set_allowed_origins(data.get("allowed_origins") or [])
+        return JSONResponse({"status": "saved", **_public_config_payload()})
+    except Exception as exc:
+        return _api_error(exc, 400)
+
+
+@app.post("/api/public/key")
+def api_public_key_generate():
+    """Generate a new API key and return it once for copying."""
+    key = settings.generate_public_api_key()
+    return JSONResponse(
+        {
+            "status": "generated",
+            "api_key": key,
+            "api_key_preview": f"…{key[-4:]}",
+            "api_key_set": True,
+            "notice": "Store this key now. It is shown only once.",
+        }
+    )
+
+
+@app.delete("/api/public/key")
+def api_public_key_clear():
+    """Remove the API key, returning the public API to allowlist-only access."""
+    settings.clear_public_api_key()
+    return JSONResponse({"status": "cleared", "api_key_set": False})
 
 
 # ─── Events & Activity ────────────────────────────────────────────────────────

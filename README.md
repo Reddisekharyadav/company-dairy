@@ -93,6 +93,75 @@ Download the latest standalone executable for your platform — **no Python, no 
 
 ---
 
+## 🔌 Public Integration API (open source, read-only)
+
+Every WorkSense install exposes a small, documented HTTP API so other tools can
+use the same local data without scraping the dashboard. It is **read-only**:
+there is no endpoint that changes settings, starts tracking, or deletes data.
+
+| Endpoint | What it returns |
+|----------|-----------------|
+| `GET /api/v1/public/health` | Liveness, API version, whether an API key is required |
+| `GET /api/v1/public/daily-summary` | KPI totals, categories, projects and languages for a workspace/day |
+| `GET /api/v1/public/recall` | Hybrid OCR/vector search over screen memory (redacted previews) |
+| `GET /api/v1/public/screenshots` | Recent privacy-safe screenshot metadata |
+| `GET /api/v1/public/screenshots/{id}/thumbnail` | WebP thumbnail, contained to the screenshot directory |
+| `GET /api/v1/public/screenshots/{id}/image` | Full stored image after the same checks |
+| `GET /api/v1/public/report` | Structured report payload with absolute paths removed |
+
+Human-readable docs are served at **`http://127.0.0.1:8765/api/v1/public/docs`**
+and a machine-readable OpenAPI 3.0 document at
+`/api/v1/public/openapi.json`. A live demo page is in
+[`www/integration-demo.html`](www/integration-demo.html) (also published on the
+project site), the dependency-free client is
+[`www/static/company-dairy-client.js`](www/static/company-dairy-client.js), and
+the full contract is in [`docs/PUBLIC_API.md`](docs/PUBLIC_API.md).
+
+```bash
+# Health (never contains personal data)
+curl http://127.0.0.1:8765/api/v1/public/health
+
+# Today's Company summary
+curl "http://127.0.0.1:8765/api/v1/public/daily-summary?workspace=company"
+
+# Search screen memory from the last 7 days
+curl "http://127.0.0.1:8765/api/v1/public/recall?q=invoice&days=7"
+
+# When an API key is configured
+curl -H "X-API-Key: $WORKSENSE_KEY" \
+  "http://127.0.0.1:8765/api/v1/public/daily-summary?workspace=development"
+```
+
+```html
+<script src="/static/company-dairy-client.js"></script>
+<script>
+  const client = new CompanyDairyClient({
+    baseUrl: 'http://127.0.0.1:8765',
+    apiKey: '' // optional
+  });
+  const summary = await client.dailySummary({ workspace: 'company' });
+  const hits = await client.recall({ q: 'roadmap', days: 7 });
+</script>
+```
+
+**Isolation and privacy**
+
+- Every query is workspace-scoped. `personal` and `all` require
+  `include_personal=true`; the default is `company`.
+- Rows matching the privacy blacklist (password managers, banking, private
+  browsing, …) are dropped. E-mail addresses, card numbers and SSNs are
+  replaced with `[REDACTED]`.
+- Screenshot paths never leave the process: images are served by id and must
+  resolve inside a WorkSense screenshot directory.
+- Browser callers must match the **CORS allowlist** configured in
+  *Settings → Public Integration API*. Loopback origins and the project demo
+  site work by default; add your own origin for a custom dashboard.
+- An optional **API key** can be generated in the same settings card. When set,
+  send it as `X-API-Key` (or `Authorization: Bearer …`). Use a key whenever the
+  agent is reachable from a LAN or tunnel.
+
+---
+
 ## 🔒 Data Protection & Privacy
 
 WorkSense is designed from the ground up to respect your privacy and protect your data.
@@ -177,7 +246,10 @@ companydairy/
 ├── main.py                  # Entry point — tray icon, widget, server
 ├── backend/
 │   ├── app.py               # FastAPI web dashboard
+│   ├── public_api.py        # Read-only /api/v1/public integration API
 │   └── templates/index.html # Dashboard UI
+├── services/
+│   └── media_service.py     # Screenshot containment + thumbnails
 ├── tracker/
 │   ├── active_window.py     # Window detection (cross-platform)
 │   ├── browser_history.py   # Chrome/Edge/Firefox history scraper
@@ -194,6 +266,9 @@ companydairy/
 ├── docs/
 │   ├── index.html           # Showcase website
 │   └── screenshots/         # Live screenshots
+├── www/
+│   ├── integration-demo.html            # Live Public API demo
+│   └── static/company-dairy-client.js   # Dependency-free SDK
 ├── .github/workflows/
 │   └── desktop.yml          # CI/CD for multi-platform builds
 ├── worksense_onefile.spec   # PyInstaller spec

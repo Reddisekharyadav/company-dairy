@@ -1262,6 +1262,40 @@
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:20px">
+    <div class="card-title"><span class="icon">🔌</span> Public Integration API</div>
+    <div class="privacy-note" style="margin-bottom:12px">
+      A read-only, privacy-filtered API under <code>/api/v1/public</code> for browser extensions, team dashboards and scripts. It exposes summaries, recall search, screenshots and report payloads — never settings or delete actions. Browsers must match the CORS allowlist; set an API key before exposing this machine on a LAN or tunnel.
+    </div>
+    <div class="settings-grid">
+      <div>
+        <label>Allowed browser origins</label>
+        <input id="public-allowed-origins" placeholder="https://myapp.example.com, https://mangomrs.me">
+        <small>Comma-separated. Loopback origins and the project demo page are always allowed. Use <code>*</code> only on a trusted machine.</small>
+      </div>
+      <div>
+        <label>API key (optional)</label>
+        <div id="public-key-status" class="state-box loading">Checking…</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <button class="btn btn-secondary btn-sm" onclick="generatePublicKey()">Generate key</button>
+          <button class="btn btn-ghost btn-sm" onclick="copyPublicKey()">Copy</button>
+          <button class="btn btn-ghost btn-sm" onclick="clearPublicKey()">Clear</button>
+        </div>
+        <input id="public-key-value" readonly placeholder="A new key appears here after generation" style="margin-top:10px">
+        <small>Shown once. Send it as <code>X-API-Key</code> or <code>Authorization: Bearer …</code>.</small>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-top:14px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn btn-ghost btn-sm" href="/api/v1/public/docs" target="_blank" rel="noopener">📖 API docs</a>
+        <a class="btn btn-ghost btn-sm" href="/integration-demo" target="_blank" rel="noopener">🧪 API demo</a>
+        <a class="btn btn-ghost btn-sm" href="/api/v1/public/openapi.json" target="_blank" rel="noopener">OpenAPI JSON</a>
+        <a class="btn btn-ghost btn-sm" href="/api/v1/public/health" target="_blank" rel="noopener">Health</a>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="savePublicConfig()">Save origins</button>
+    </div>
+  </div>
+
   <div class="grid g2" style="margin-bottom:20px">
     <div class="card">
       <div class="card-title"><span class="icon">🔒</span> Privacy Rules</div>
@@ -2761,6 +2795,7 @@ async function refreshSettingsTab() {
   refreshPrivacyRules();
   refreshWorkspaceRules();
   refreshStorageStats();
+  refreshPublicConfig();
   try {
     const data = await fetch('/api/settings').then(r => r.json());
     const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
@@ -2918,6 +2953,84 @@ async function savePrivacySettings() {
     refreshStorageStats();
   } catch (error) {
     showToast('Could not save settings: ' + (error.message || error), 'error');
+  }
+}
+
+// ─── PUBLIC INTEGRATION API SETTINGS ─────────────────────────────────────────
+let lastPublicKey = '';
+
+async function refreshPublicConfig() {
+  const statusBox = document.getElementById('public-key-status');
+  try {
+    const data = await fetch('/api/public/config').then(r => r.json());
+    const originsInput = document.getElementById('public-allowed-origins');
+    if (originsInput) originsInput.value = (data.allowed_origins || []).join(', ');
+    if (statusBox) {
+      statusBox.className = data.api_key_set ? 'state-box' : 'state-box loading';
+      statusBox.innerHTML = data.api_key_set
+        ? `Key configured (${escapeHtml(data.api_key_preview || '••••')}). Requests must send it.`
+        : 'No key set. Access is limited to the CORS allowlist.';
+    }
+  } catch (error) {
+    if (statusBox) {
+      statusBox.className = 'state-box error';
+      statusBox.textContent = 'Public API settings unavailable: ' + (error.message || error);
+    }
+  }
+}
+
+async function savePublicConfig() {
+  const raw = (document.getElementById('public-allowed-origins') || {}).value || '';
+  try {
+    await apiPost('/api/public/config', { allowed_origins: raw });
+    showToast('Public API origins saved', 'success');
+    await refreshPublicConfig();
+  } catch (error) {
+    showToast('Could not save origins: ' + (error.message || error), 'error');
+  }
+}
+
+async function generatePublicKey() {
+  try {
+    const data = await apiPost('/api/public/key', {});
+    lastPublicKey = data.api_key || '';
+    const input = document.getElementById('public-key-value');
+    if (input) input.value = lastPublicKey;
+    showToast('New API key generated. Copy it now.', 'success');
+    await refreshPublicConfig();
+  } catch (error) {
+    showToast('Could not generate key: ' + (error.message || error), 'error');
+  }
+}
+
+async function copyPublicKey() {
+  const input = document.getElementById('public-key-value');
+  const value = lastPublicKey || (input ? input.value : '');
+  if (!value) {
+    showToast('Generate a key first.', 'error');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast('API key copied', 'success');
+  } catch (_) {
+    if (input) input.select();
+    document.execCommand('copy');
+    showToast('API key copied', 'success');
+  }
+}
+
+async function clearPublicKey() {
+  if (!confirm('Clear the public API key? Allowlisted browsers will be able to read data without one.')) return;
+  try {
+    await fetch('/api/public/key', { method: 'DELETE' });
+    lastPublicKey = '';
+    const input = document.getElementById('public-key-value');
+    if (input) input.value = '';
+    showToast('API key cleared', 'success');
+    await refreshPublicConfig();
+  } catch (error) {
+    showToast('Could not clear key: ' + (error.message || error), 'error');
   }
 }
 

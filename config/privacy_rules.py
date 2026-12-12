@@ -135,3 +135,65 @@ def scrub_sensitive_text(text: str) -> str:
     redacted_text = re.sub(cc_pattern, '[REDACTED]', redacted_text)
     
     return redacted_text
+
+
+# Shared singleton used by the public API.  Keeping one instance means rule
+# edits made in the dashboard apply to the next request without a restart.
+privacy_rules = PrivacyRules()
+
+
+def is_window_allowed(process_name: str | None, window_title: str | None) -> bool:
+    """True when a window may be exported by the public API.
+
+    Missing metadata is treated as allowed: the capture pipeline only stores
+    frames it already decided to take.  Anything that matches the process or
+    title blacklist is excluded.
+    """
+    try:
+        return privacy_rules.should_capture(process_name or '', window_title or '')
+    except Exception:
+        return False
+
+
+def redact_text(text: str | None) -> str:
+    """Scrub PII from a single text field."""
+    if not text:
+        return ''
+    try:
+        return scrub_sensitive_text(str(text))
+    except Exception:
+        return ''
+
+
+def _row_to_dict(row):
+    import dataclasses
+
+    if isinstance(row, dict):
+        return dict(row)
+    table = getattr(row, "__table__", None)
+    if table is not None:
+        return {column.name: getattr(row, column.name) for column in table.columns}
+    if dataclasses.is_dataclass(row):
+        return dataclasses.asdict(row)
+    return {"value": row}
+
+
+def filter_and_redact(rows, *, text_fields=("window_title", "ocr_text", "analysis_summary", "summary")):
+    """Drop private rows and redact text fields in the remaining ones.
+
+    ``rows`` may be ORM objects, dataclasses or dicts.  A new list of dicts is
+    returned so callers never mutate database objects.
+    """
+    result = []
+    for row in rows or []:
+        item = _row_to_dict(row)
+        process = item.get("process_name") or item.get("application") or ""
+        title = item.get("window_title") or item.get("title") or item.get("source") or ""
+        if not is_window_allowed(str(process), str(title)):
+            continue
+        for field in text_fields:
+            if item.get(field):
+                item[field] = redact_text(item[field])
+        result.append(item)
+    return result
+

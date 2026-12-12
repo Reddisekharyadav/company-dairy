@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkSense Public API — Live Demo</title>
+<meta name="description" content="Try the read-only WorkSense Public Integration API against your local agent.">
+<link rel="icon" href="static/icon-192.png">
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#070b12;--bg2:#0b1220;--panel:#101827;--panel2:#0e1626;--line:#1e293b;
+    --text:#e5e7eb;--muted:#94a3b8;--muted2:#64748b;--accent:#60a5fa;--accent2:#8b5cf6;
+    --green:#34d399;--amber:#fbbf24;--red:#f87171;--mono:"JetBrains Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:
+    radial-gradient(900px 500px at 10% -10%,rgba(96,165,250,.16),transparent 60%),
+    radial-gradient(800px 500px at 100% 0%,rgba(139,92,246,.14),transparent 55%),var(--bg);
+    color:var(--text);line-height:1.55;min-height:100vh}
+  a{color:var(--accent)}
+  header{padding:22px 22px 0;max-width:1180px;margin:0 auto}
+  .brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+  .brand h1{font-size:1.25rem;margin:0;letter-spacing:-.02em}
+  .brand .tag{font-size:.7rem;text-transform:uppercase;letter-spacing:.1em;color:var(--accent);
+    border:1px solid rgba(96,165,250,.35);background:rgba(96,165,250,.1);border-radius:999px;padding:3px 10px}
+  .sub{color:var(--muted);font-size:.86rem;margin:8px 0 0;max-width:760px}
+  main{max-width:1180px;margin:0 auto;padding:20px 22px 60px}
+  .grid{display:grid;grid-template-columns:360px minmax(0,1fr);gap:18px;align-items:start}
+  @media(max-width:900px){.grid{grid-template-columns:1fr}}
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:14px;padding:18px}
+  .card h2{font-size:.82rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 12px}
+  label{display:block;font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:12px 0 5px;font-weight:600}
+  input,select{width:100%;background:#0a1120;border:1px solid #233149;color:var(--text);border-radius:9px;padding:9px 11px;font:inherit;font-size:.86rem;outline:none}
+  input:focus,select:focus{border-color:rgba(96,165,250,.6);box-shadow:0 0 0 3px rgba(96,165,250,.12)}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  .row>*{flex:1;min-width:130px}
+  .check{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:.82rem;color:var(--muted)}
+  .check input{width:auto}
+  .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}
+  button{appearance:none;border:1px solid #26344d;background:#132038;color:var(--text);border-radius:9px;
+    padding:9px 12px;font:inherit;font-size:.82rem;font-weight:600;cursor:pointer;transition:.15s}
+  button:hover{border-color:rgba(96,165,250,.5);background:#172846}
+  button.primary{grid-column:1/-1;background:linear-gradient(135deg,#2563eb,#7c3aed);border-color:transparent}
+  button.primary:hover{filter:brightness(1.1)}
+  button.ghost{background:transparent}
+  .status{margin-top:14px;font-size:.78rem;color:var(--muted);min-height:20px;word-break:break-word}
+  .status.ok{color:var(--green)}.status.err{color:var(--red)}
+  .note{font-size:.76rem;color:var(--muted);margin-top:14px;border-left:3px solid rgba(96,165,250,.5);
+    padding:8px 12px;background:rgba(96,165,250,.06);border-radius:0 8px 8px 0}
+  .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  @media(max-width:700px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .kpi{background:#0b1424;border:1px solid var(--line);border-radius:11px;padding:12px}
+  .kpi b{display:block;font-size:1.35rem;letter-spacing:-.02em}
+  .kpi span{font-size:.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  .badge{display:inline-block;font-size:.7rem;border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--muted);margin:0 6px 6px 0}
+  .result{border:1px solid var(--line);background:#0b1424;border-radius:11px;padding:12px;margin-top:10px}
+  .result h3{margin:0 0 4px;font-size:.9rem}
+  .result .meta{font-size:.72rem;color:var(--muted2)}
+  .result p{margin:6px 0 0;font-size:.8rem;color:var(--muted)}
+  .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+  .shot{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#0b1424}
+  .shot img{display:block;width:100%;height:100px;object-fit:cover;background:#0a1120}
+  .shot .cap{padding:7px 9px;font-size:.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  pre{background:#070d18;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;
+    font-family:var(--mono);font-size:.76rem;line-height:1.6;max-height:420px}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .tabs button{padding:6px 11px;font-size:.76rem;border-radius:999px;background:transparent;color:var(--muted)}
+  .tabs button.active{border-color:rgba(96,165,250,.5);color:var(--accent);background:rgba(96,165,250,.1)}
+  .hidden{display:none}
+  footer{max-width:1180px;margin:0 auto;padding:0 22px 34px;color:var(--muted2);font-size:.76rem}
+  code{font-family:var(--mono);font-size:.85em;color:#bfdbfe;background:#0b1424;border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+  .empty{padding:26px;text-align:center;color:var(--muted);font-size:.84rem}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div>
+      <h1>WorkSense Public API <span class="tag">live demo</span></h1>
+      <p class="sub">This page is a static client. It talks directly to the WorkSense agent running on <strong>your</strong> computer at <code>127.0.0.1:8765</code>. Nothing is sent to this website.</p>
+    </div>
+    <a href="https://github.com/Reddisekharyadav/company-dairy" target="_blank" rel="noopener">Source ↗</a>
+  </div>
+</header>
+
+<main>
+  <div class="grid">
+    <section class="card" aria-label="Connection">
+      <h2>Connect</h2>
+      <label for="base-url">Agent URL</label>
+      <input id="base-url" value="http://127.0.0.1:8765" spellcheck="false">
+      <label for="api-key">API key (optional)</label>
+      <input id="api-key" type="password" placeholder="Only if one is configured" autocomplete="off">
+      <div class="row">
+        <div>
+          <label for="workspace">Workspace</label>
+          <select id="workspace">
+            <option value="company">Company</option>
+            <option value="development">Development</option>
+            <option value="combined">Combined</option>
+            <option value="personal">Personal</option>
+            <option value="all">All</option>
+          </select>
+        </div>
+        <div>
+          <label for="days">Days</label>
+          <select id="days">
+            <option value="1">Today / 1 day</option>
+            <option value="7" selected>7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </select>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="include-personal"> Include personal / all workspaces</label>
+
+      <div class="btns">
+        <button class="primary" id="btn-connect">Test connection</button>
+        <button id="btn-summary">Daily summary</button>
+        <button id="btn-recall">Screenshots</button>
+        <button id="btn-report">Report</button>
+        <button class="ghost" id="btn-docs">API docs</button>
+      </div>
+
+      <div class="row" style="margin-top:10px">
+        <input id="recall-query" placeholder="Search what you saw… e.g. invoice" style="flex:2">
+        <button id="btn-search" style="flex:0 0 auto">Search</button>
+      </div>
+
+      <div id="status" class="status">Waiting for a request…</div>
+
+      <div class="note">
+        The agent must allow this page’s origin. By default the project demo site and loopback origins are allowed. If you see a CORS/network error, run the agent with no API key or add this origin in <strong>Settings → Public Integration API</strong>.
+      </div>
+      <div class="note">
+        Browsers may block an HTTPS page from calling <code>http://127.0.0.1</code>. If that happens, open this file locally (<code>www/integration-demo.html</code>) or serve it from the agent.
+      </div>
+    </section>
+
+    <section class="card" aria-label="Results">
+      <div class="tabs" role="tablist">
+        <button class="active" data-view="summary">Summary</button>
+        <button data-view="recall">Recall</button>
+        <button data-view="shots">Screenshots</button>
+        <button data-view="report">Report JSON</button>
+      </div>
+      <div id="view-summary">
+        <div class="empty">Run <strong>Daily summary</strong> to see KPIs.</div>
+      </div>
+      <div id="view-recall" class="hidden"></div>
+      <div id="view-shots" class="hidden"></div>
+      <div id="view-report" class="hidden">
+        <pre>// The report payload appears here.</pre>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  Read-only, workspace-scoped, privacy-filtered. WorkSense AI · MIT licensed. This demo never stores your data server-side.
+</footer>
+
+<script src="static/company-dairy-client.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { view: 'summary', client: null, includePersonal: false };
+
+  function makeClient() {
+    var key = $('api-key').value.trim();
+    return new CompanyDairyClient({
+      baseUrl: $('base-url').value.trim() || 'http://127.0.0.1:8765',
+      apiKey: key,
+    });
+  }
+
+  function setStatus(message, kind) {
+    var box = $('status');
+    box.textContent = message;
+    box.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function switchView(name) {
+    state.view = name;
+    ['summary', 'recall', 'shots', 'report'].forEach(function (view) {
+      $('view-' + view).classList.toggle('hidden', view !== name);
+    });
+    document.querySelectorAll('.tabs button').forEach(function (button) {
+      button.classList.toggle('active', button.getAttribute('data-view') === name);
+    });
+  }
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function params() {
+    var workspace = $('workspace').value;
+    var includePersonal = $('include-personal').checked;
+    return {
+      workspace: workspace,
+      includePersonal: includePersonal && (workspace === 'personal' || workspace === 'all'),
+      days: Number($('days').value || 7),
+    };
+  }
+
+  function handleError(error) {
+    var message = error && error.message ? error.message : String(error);
+    if (error && error.status) message += ' (HTTP ' + error.status + ')';
+    setStatus(message, 'err');
+    if (!error || !error.status) {
+      setStatus(message + ' — check that WorkSense is running and this origin is allowed.', 'err');
+    }
+  }
+
+  function kpi(value, label) {
+    return '<div class="kpi"><b>' + esc(value) + '</b><span>' + esc(label) + '</span></div>';
+  }
+
+  function humanDuration(seconds) {
+    var total = Math.max(0, Math.round(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    if (hours) return hours + 'h ' + minutes + 'm';
+    return minutes + 'm';
+  }
+
+  async function connect() {
+    setStatus('Connecting…');
+    try {
+      state.client = makeClient();
+      var health = await state.client.health();
+      setStatus('Connected to WorkSense ' + (health.app_version || '') + ' · API v' + (health.api_version || '?')
+        + (health.auth_required ? ' · key required' : ' · no key required'), 'ok');
+    } catch (error) { handleError(error); }
+  }
+
+  async function summary() {
+    switchView('summary');
+    setStatus('Loading summary…');
+    try {
+      state.client = state.client || makeClient();
+      var p = params();
+      var data = await state.client.dailySummary({ workspace: p.workspace, includePersonal: p.includePersonal, days: p.days });
+      var s = data.summary || {};
+      var html = '<div class="kpis">'
+        + kpi(humanDuration(s.active_seconds), 'active time')
+        + kpi(s.meetings || 0, 'meetings')
+        + kpi(s.file_changes || 0, 'file changes')
+        + kpi(s.git_commits || 0, 'git commits')
+        + kpi(s.research_queries || 0, 'research queries')
+        + kpi(s.projects || 0, 'projects')
+        + kpi(s.files_touched || 0, 'files touched')
+        + kpi(s.sites || 0, 'sites')
+        + '</div>';
+      html += '<div style="margin-top:14px">'
+        + '<span class="badge">' + esc(data.workspace_label || data.workspace) + '</span>'
+        + '<span class="badge">' + esc((data.period && data.period.start) || '') + ' → ' + esc((data.period && data.period.end) || '') + '</span>'
+        + '<span class="badge">privacy filtered</span></div>';
+      if ((data.categories || []).length) {
+        html += '<h2 style="margin-top:18px">Top categories</h2>';
+        data.categories.slice(0, 6).forEach(function (row) {
+          html += '<div class="result"><h3>' + esc(row.category || 'Other') + '</h3>'
+            + '<div class="meta">' + esc(humanDuration(row.seconds)) + '</div></div>';
+        });
+      }
+      $('view-summary').innerHTML = html;
+      setStatus('Summary loaded for ' + (data.workspace_label || data.workspace) + '.', 'ok');
+    } catch (error) { handleError(error); }
+  }
+
+  async function search() {
+    switchView('recall');
+    setStatus('Searching…');
+    try {
+      state.client = state.client || makeClient();
+      var p = params();
+      var query = $('recall-query').value.trim();
+      var data = await state.client.recall({ q: query, workspace: p.workspace, includePersonal: p.includePersonal, days: p.days, limit: 20 });
+      if (!data.results || !data.results.length) {
+        $('view-recall').innerHTML = '<div class="empty">No matching frames in the selected scope and date range.</div>';
+        setStatus('No matches.', '');
+        return;
+      }
+      var html = '';
+      data.results.forEach(function (row) {
+        html += '<div class="result"><h3>' + esc(row.window_title || row.source || 'Screen frame') + '</h3>'
+          + '<div class="meta">' + esc(row.timestamp || '') + ' · ' + esc(row.category || 'unknown') + ' · ' + esc(row.workspace || '') + '</div>'
+          + (row.summary ? '<p>' + esc(row.summary) + '</p>' : '')
+          + (row.text_preview ? '<p>' + esc(row.text_preview) + '</p>' : '')
+          + '</div>';
+      });
+      $('view-recall').innerHTML = html;
+      setStatus(data.count + ' result(s). Text is redacted and paths are hidden.', 'ok');
+    } catch (error) { handleError(error); }
+  }
+
+  async function screenshots() {
+    switchView('shots');
+    setStatus('Loading screenshots…');
+    try {
+      state.client = state.client || makeClient();
+      var p = params();
+      var data = await state.client.screenshots({ workspace: p.workspace, includePersonal: p.includePersonal, days: p.days, limit: 12 });
+      if (!data.screenshots || !data.screenshots.length) {
+        $('view-shots').innerHTML = '<div class="empty">No servable screenshots in this scope. Screen capture may be off, or frames may be excluded by privacy rules.</div>';
+        setStatus('No screenshots.', '');
+        return;
+      }
+      var html = '<div class="shots">';
+      data.screenshots.forEach(function (row) {
+        var url = state.client.thumbnailUrl(row.id, {
+          workspace: p.workspace,
+          includePersonal: p.includePersonal,
+        });
+        html += '<div class="shot">'
+          + (url ? '<img loading="lazy" alt="Screenshot from ' + esc(row.source || 'WorkSense') + '" src="' + esc(url) + '">'
+                 : '<div class="empty">No preview</div>')
+          + '<div class="cap">' + esc(row.window_title || row.source || 'Screen frame') + '</div></div>';
+      });
+      html += '</div>';
+      $('view-shots').innerHTML = html;
+      setStatus(data.count + ' screenshot(s).', 'ok');
+    } catch (error) { handleError(error); }
+  }
+
+  async function report() {
+    switchView('report');
+    setStatus('Building report…');
+    try {
+      state.client = state.client || makeClient();
+      var p = params();
+      var data = await state.client.report({ workspace: p.workspace, includePersonal: p.includePersonal, days: p.days });
+      $('view-report').innerHTML = '<pre>' + esc(JSON.stringify(data, null, 2)) + '</pre>';
+      setStatus('Report payload loaded.', 'ok');
+    } catch (error) { handleError(error); }
+  }
+
+  function openDocs() {
+    var client = state.client || makeClient();
+    window.open(client.docsUrl(), '_blank', 'noopener');
+  }
+
+  document.querySelectorAll('.tabs button').forEach(function (button) {
+    button.addEventListener('click', function () { switchView(button.getAttribute('data-view')); });
+  });
+  $('btn-connect').addEventListener('click', connect);
+  $('btn-summary').addEventListener('click', summary);
+  $('btn-recall').addEventListener('click', screenshots);
+  $('btn-report').addEventListener('click', report);
+  $('btn-docs').addEventListener('click', openDocs);
+  $('btn-search').addEventListener('click', search);
+  $('recall-query').addEventListener('keydown', function (event) { if (event.key === 'Enter') search(); });
+  $('include-personal').addEventListener('change', function () {
+    var checked = $('include-personal').checked;
+    var workspace = $('workspace').value;
+    if (checked && workspace !== 'personal' && workspace !== 'all') {
+      $('workspace').value = 'combined';
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>
