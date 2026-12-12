@@ -60,9 +60,9 @@ Download the latest standalone executable for your platform — **no Python, no 
 
 | Platform | Download |
 |----------|----------|
-| 🪟 **Windows** | [WorkSense-Windows.exe](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-Windows.exe) |
-| 🍎 **macOS** | [WorkSense-macOS](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-macOS) |
-| 🐧 **Linux** | [WorkSense-Linux](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-Linux) |
+| 🪟 **Windows** | [WorkSense-Windows.exe](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-Windows.exe) ([.zip](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-Windows.zip)) |
+| 🍎 **macOS** | [WorkSense-macOS.zip](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-macOS.zip) |
+| 🐧 **Linux** | [WorkSense-Linux.zip](https://github.com/Reddisekharyadav/company-dairy/releases/latest/download/WorkSense-Linux.zip) |
 
 > ⚠️ **Windows SmartScreen:** Since WorkSense is open-source and not signed with a paid certificate, Windows may show a SmartScreen warning. Click **"More info"** → **"Run anyway"**. The app is 100% safe — inspect the source code yourself!
 
@@ -73,19 +73,19 @@ Download the latest standalone executable for your platform — **no Python, no 
 ```
 ┌──────────────┐     ┌──────────────────┐     ┌─────────────────┐
 │  Background  │────▶│  SQLite Database │────▶│  Web Dashboard  │
-│  Trackers    │     │  (local only)    │     │  localhost:5678  │
+│  Trackers    │     │  (local only)    │     │  127.0.0.1:8765 │
 └──────────────┘     └──────────────────┘     └─────────────────┘
        │                                              │
        ▼                                              ▼
 ┌──────────────┐                              ┌─────────────────┐
 │  System Tray │                              │  PDF/MD/DOCX    │
-│  + Widget    │                              │  Reports        │
+│  + Widget    │                              │  + Public API   │
 └──────────────┘                              └─────────────────┘
 ```
 
-1. **Launch** — Double-click `WorkSense.exe`. It starts tracking immediately.
-2. **Floating Widget** — A small pill appears in the top-right corner showing recording status, elapsed time, and the dashboard port (`:5678`). Click `›` to minimize it to a tiny dot.
-3. **Dashboard** — Open `http://localhost:5678` in any browser to see real-time activity charts, browser history, code file edits, and more.
+1. **Launch** — Double-click `WorkSense-Windows.exe` (or run `./WorkSense-Linux`). It starts tracking immediately.
+2. **Floating Widget** — A small pill appears in the top-right corner showing recording status, elapsed time, and the dashboard port (`:8765`). Click `›` to minimize it to a tiny dot.
+3. **Dashboard** — Open `http://127.0.0.1:8765` in any browser to see real-time activity charts, browser history, code file edits, and Public Integration API settings.
 4. **Reports** — At 11:58 PM, WorkSense auto-generates a PDF report. You can also generate reports anytime from the widget or tray icon.
 5. **Email** — Set Gmail App Password in environment variables and reports get emailed automatically.
 
@@ -146,6 +146,7 @@ curl -H "X-API-Key: $WORKSENSE_KEY" \
 
 **Isolation and privacy**
 
+- **CORS & API key:** Manage **Allowed Browser Origins** (`ALLOWED_ORIGINS`) and generate/copy/clear an optional `X-API-Key` directly under **Settings & Privacy → Public Integration API** in the dashboard.
 - Every query is workspace-scoped. `personal` and `all` require
   `include_personal=true`; the default is `company`.
 - Rows matching the privacy blacklist (password managers, banking, private
