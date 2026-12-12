@@ -1175,8 +1175,8 @@
                 </div>
                 <div class="security-card reveal">
                     <div class="sc-icon">🔌</div>
-                    <h3>Loopback only</h3>
-                    <p>The dashboard binds to <code style="font-family:var(--mono);font-size:.78rem">127.0.0.1</code>. Foreign Host and Origin headers are rejected, and the API docs are not exposed.</p>
+                    <h3>Loopback &amp; opt-in API</h3>
+                    <p>The dashboard binds to <code style="font-family:var(--mono);font-size:.78rem">127.0.0.1</code>. Private routes reject foreign origins, while the read-only <a href="#public-api" style="color:var(--accent)">Public API</a> enforces your CORS allowlist and optional <code style="font-family:var(--mono);font-size:.78rem">X-API-Key</code>.</p>
                 </div>
                 <div class="security-card reveal">
                     <div class="sc-icon">✉️</div>
@@ -1222,10 +1222,50 @@
                         <tr><td>Company / Development separation</td><td class="yes">Built in</td><td class="no">Rare</td></tr>
                         <tr><td>Screen capture</td><td>Optional, consent-based, local</td><td class="no">Often always-on</td></tr>
                         <tr><td>Reports</td><td>MD, PDF, DOCX, Excel</td><td>PDF or web only</td></tr>
+                        <tr><td>Public API</td><td class="yes">Read-only JSON + JS SDK</td><td class="no">Proprietary / cloud-only</td></tr>
                         <tr><td>Source code</td><td class="yes">Open source (MIT)</td><td class="no">Closed</td></tr>
                     </tbody>
                 </table>
             </div>
+        </div>
+    </section>
+
+    <!-- ── Public Integration API ────────────────────── -->
+    <section id="public-api">
+        <div class="section-inner section-center reveal">
+            <span class="section-label">Public API</span>
+            <h2 class="section-title">Connect your own web portal</h2>
+            <p class="section-desc">Every WorkSense instance exposes a read-only, privacy-filtered REST API under <code style="font-family:var(--mono);font-size:.85rem">/api/v1/public/</code> with configurable CORS, optional <code style="font-family:var(--mono);font-size:.85rem">X-API-Key</code> auth, and a zero-dependency JavaScript client.</p>
+        </div>
+        <div class="section-inner">
+            <div class="compare-wrap reveal" style="margin-bottom:2rem">
+                <table class="compare">
+                    <thead>
+                        <tr><th>Endpoint</th><th>Purpose</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/health</code></td><td>Service status, API version, and whether an API key is required</td></tr>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/daily-summary</code></td><td>Active totals, categories, projects, commits, and languages</td></tr>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/recall</code></td><td>Redacted OCR &amp; vector search across screen memory</td></tr>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/screenshots</code></td><td>Privacy-safe screenshot metadata (no local paths exposed)</td></tr>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/screenshots/{id}/thumbnail</code></td><td>Contained WebP thumbnail (and <code style="font-family:var(--mono);font-size:.82rem">/image</code> for full size)</td></tr>
+                        <tr><td><code style="font-family:var(--mono);font-size:.82rem">GET /api/v1/public/report</code></td><td>Web-ready structured report JSON for custom portals &amp; print views</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="dl-meta reveal" style="max-width:780px;margin:0 auto 1.75rem;text-align:left">
+                <pre style="margin:0;overflow-x:auto;font-family:var(--mono);font-size:.8rem;line-height:1.55"><code>&lt;script src="static/company-dairy-client.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  const client = new CompanyDairyClient({ baseUrl: 'http://127.0.0.1:8765', apiKey: '' });
+  const summary = await client.dailySummary({ workspace: 'company' });
+  const hits = await client.recall({ q: 'roadmap', days: 7 });
+&lt;/script&gt;</code></pre>
+            </div>
+            <div class="hero-buttons" style="justify-content:center">
+                <a href="integration-demo.html" class="btn btn-primary">⚡ Open Live API Demo</a>
+                <a href="https://github.com/Reddisekharyadav/company-dairy/blob/master/docs/PUBLIC_API.md" class="btn btn-secondary" target="_blank" rel="noopener">📄 Read API Docs</a>
+            </div>
+            <p class="section-desc" style="text-align:center;margin-top:1rem;font-size:.82rem">When running locally, interactive docs are at <code style="font-family:var(--mono)">http://127.0.0.1:8765/api/v1/public/docs</code> and OpenAPI JSON at <code style="font-family:var(--mono)">/api/v1/public/openapi.json</code>.</p>
         </div>
     </section>
 
@@ -1234,7 +1274,7 @@
         <div class="section-inner section-center reveal">
             <span class="section-label">Download</span>
             <h2 class="section-title">Get WorkSense for Windows</h2>
-            <p class="section-desc">One standalone executable. No Python, no dependencies, no server. Built for Windows 10/11 64-bit; macOS and Linux build from source.</p>
+            <p class="section-desc">One standalone executable. No Python, no dependencies, no server. Built for Windows 10/11 64-bit, with standalone builds for macOS and Linux.</p>
         </div>
         <div class="section-inner">
             <div class="download-hero">
