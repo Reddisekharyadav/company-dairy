@@ -315,7 +315,7 @@
       var httpsPage = window.location.protocol === 'https:';
       var html = '';
       if (httpsPage) {
-        html += '<div class="note" style="margin-bottom:12px">This page is served over HTTPS, so the browser blocks <code>&lt;img&gt;</code> requests to the agent\'s HTTP address even though the JSON calls above succeeded. Open the image in a new tab, or run the demo from the agent at <code>http://127.0.0.1:8765/integration-demo</code> to see thumbnails inline.</div>';
+        html += '<div class="note" style="margin-bottom:12px">This page is served over HTTPS, so the browser blocks <code>&lt;img&gt;</code> requests to the agent\'s HTTP address even though the JSON calls above succeeded. To see thumbnails inline, type <code>http://127.0.0.1:8765/integration-demo</code> into the address bar and open it directly (a link from this HTTPS page is blocked by the agent\'s cross-site guard).</div>';
       }
       html += '<div class="shots">';
       data.screenshots.forEach(function (row) {
@@ -325,14 +325,14 @@
         });
         html += '<div class="shot">'
           + (url && httpsPage
-              ? '<div class="empty"><a href="' + esc(url) + '" target="_blank" rel="noopener">Open image ↗</a></div>'
+              ? '<div class="empty">Preview blocked on HTTPS</div>'
               : (url ? '<img loading="lazy" alt="Screenshot from ' + esc(row.source || 'WorkSense') + '" src="' + esc(url) + '">'
                      : '<div class="empty">No preview</div>'))
           + '<div class="cap">' + esc(row.window_title || row.source || 'Screen frame') + '</div></div>';
       });
       html += '</div>';
       $('view-shots').innerHTML = html;
-      setStatus(data.count + ' screenshot(s).' + (httpsPage ? ' Thumbnails are blocked on HTTPS; open each image in a tab.' : ''), 'ok');
+      setStatus(data.count + ' screenshot(s).' + (httpsPage ? ' Thumbnails are blocked on HTTPS; open the agent-hosted demo directly.' : ''), 'ok');
     } catch (error) { handleError(error); }
   }
 
