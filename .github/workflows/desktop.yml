@@ -77,14 +77,23 @@ jobs:
             asset_name: WorkSense-Linux
             zip_name: WorkSense-Linux.zip
             executable_name: WorkSense
+            backend_name: WorkSenseBackend
+            bundle_launcher_name: WorkSense
+            rust_binary_name: worksense-launcher
           - os: macos-latest
             asset_name: WorkSense-macOS
             zip_name: WorkSense-macOS.zip
             executable_name: WorkSense
+            backend_name: WorkSenseBackend
+            bundle_launcher_name: WorkSense
+            rust_binary_name: worksense-launcher
           - os: windows-latest
             asset_name: WorkSense-Windows.exe
             zip_name: WorkSense-Windows.zip
             executable_name: WorkSense.exe
+            backend_name: WorkSenseBackend.exe
+            bundle_launcher_name: WorkSense.exe
+            rust_binary_name: worksense-launcher.exe
 
     steps:
       - name: Checkout Code
@@ -95,6 +104,9 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install System Dependencies (Linux)
         if: runner.os == 'Linux'
@@ -108,20 +120,41 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
-      - name: Build with PyInstaller
+      - name: Build Python backend with PyInstaller
         run: |
           pyinstaller worksense_onefile.spec --noconfirm --clean
+          mv dist/${{ matrix.executable_name }} dist/${{ matrix.backend_name }}
+          chmod +x dist/${{ matrix.backend_name }} || true
+        shell: bash
 
-      - name: Rename & Set Permissions
+      - name: Build Rust launcher (sidecar bundle)
         run: |
-          mv dist/${{ matrix.executable_name }} dist/${{ matrix.asset_name }}
+          cargo build --manifest-path rust-launcher/Cargo.toml --release
+        shell: bash
+
+      - name: Package Rust launcher + Python backend ZIP
+        run: |
+          python scripts/package_rust_bundle.py \
+            --launcher rust-launcher/target/release/${{ matrix.rust_binary_name }} \
+            --backend dist/${{ matrix.backend_name }} \
+            --output-dir dist/bundle \
+            --zip dist/${{ matrix.zip_name }} \
+            --launcher-name ${{ matrix.bundle_launcher_name }} \
+            --backend-name ${{ matrix.backend_name }}
+        shell: bash
+
+      - name: Build embedded Rust direct executable
+        env:
+          WORKSENSE_EMBED_BACKEND: ${{ github.workspace }}/dist/${{ matrix.backend_name }}
+        run: |
+          cargo build --manifest-path rust-launcher/Cargo.toml --release
+          cp rust-launcher/target/release/${{ matrix.rust_binary_name }} dist/${{ matrix.asset_name }}
           chmod +x dist/${{ matrix.asset_name }} || true
         shell: bash
 
-      - name: Create ZIP archive
+      - name: Smoke check Rust launcher
         run: |
-          cd dist
-          python -m zipfile -c ${{ matrix.zip_name }} ${{ matrix.asset_name }}
+          ./dist/${{ matrix.asset_name }} --check
         shell: bash
 
       - name: Upload Artifact
@@ -158,16 +191,17 @@ jobs:
             echo "🔄 **Auto-built from latest \`master\` commit** \`${{ github.sha }}\`"
             echo ""
             echo "This release is automatically updated on every push to \`master\`."
-            echo "Executables are available for Windows, Linux, and macOS with all the latest features."
+            echo "The user-facing executable is a small Rust launcher; the WorkSense backend remains Python."
+            echo "Direct executables embed the Python backend. ZIP downloads contain the Rust launcher plus backend/WorkSenseBackend for transparent inspection."
             echo ""
             echo "### Downloads"
-            echo "- 🪟 **Windows**: [WorkSense-Windows.zip](https://github.com/${{ github.repository }}/releases/download/latest/WorkSense-Windows.zip)"
+            echo "- 🪟 **Windows direct exe**: [WorkSense-Windows.exe](https://github.com/${{ github.repository }}/releases/download/latest/WorkSense-Windows.exe) ([.zip bundle](https://github.com/${{ github.repository }}/releases/download/latest/WorkSense-Windows.zip))"
             echo "- 🐧 **Linux** (glibc 2.35+, Ubuntu 22.04+): [WorkSense-Linux.zip](https://github.com/${{ github.repository }}/releases/download/latest/WorkSense-Linux.zip)"
             echo "- 🍎 **macOS**: [WorkSense-macOS.zip](https://github.com/${{ github.repository }}/releases/download/latest/WorkSense-macOS.zip)"
             echo ""
             echo "### SHA-256"
             echo '```'
-            ( cd dist && sha256sum *.zip )
+            ( cd dist && sha256sum WorkSense-* )
             echo '```'
             echo ""
             echo "Verify with \`sha256sum -c\` (Linux/macOS) or \`Get-FileHash\` (Windows)."
